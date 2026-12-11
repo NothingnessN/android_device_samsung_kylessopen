@@ -1,0 +1,164 @@
+Subject: [kylessopen / CM13 ARM] Allow SDK 23 text relocations for the installed Adreno 200 stack
+
+UNBUILT / UNVERIFIED. Apply in the CM13 bionic project. Only the kylessopen
+adreno200 build selects this exception. Identify the mapped file while its
+fd is open; neither the requested name nor DT_SONAME identifies it. Keep the
+platform SDK rules, relocation and mprotect paths for all other libraries.
+
+diff --git a/linker/Android.mk b/linker/Android.mk
+index 7a9b5d9addc5b2c9f1d179ccaa2ef04a8131b5d8..a23d168fcee64d5bdcd6df0df00343d4b636a0ee 100644
+--- a/linker/Android.mk
++++ b/linker/Android.mk
+@@ -38,6 +38,10 @@ LOCAL_CFLAGS += \
+ LOCAL_CFLAGS_arm += -D__work_around_b_19059885__
+ LOCAL_CFLAGS_x86 += -D__work_around_b_19059885__
+
++ifeq ($(TARGET_DEVICE):$(KYLESSOPEN_GRAPHICS),kylessopen:adreno200)
++LOCAL_CFLAGS_arm += -DKYLESSOPEN_ADRENO200_TEXTRELS
++endif
++
+ LOCAL_CONLYFLAGS += \
+     -std=gnu99 \
+
+diff --git a/linker/linker.cpp b/linker/linker.cpp
+index 2573c89066b4fb944a713721df03c22aa1c48cfe..adf7d64927914ee4c99980427bccbd34b39cc5f8 100644
+--- a/linker/linker.cpp
++++ b/linker/linker.cpp
+@@ -325,11 +325,16 @@ static bool realpath_fd(int fd, std::string* realpath) {
+     // restore dumpable
+     prctl(PR_SET_DUMPABLE, dumpable, 0, 0, 0);
+   });
+-  if (readlink(&proc_self_fd[0], &buf[0], buf.size()) == -1) {
++  ssize_t length = readlink(&proc_self_fd[0], &buf[0], buf.size());
++  if (length == -1) {
+     PRINT("readlink('%s') failed: %s [fd=%d]", &proc_self_fd[0], strerror(errno), fd);
+     return false;
+   }
+
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++  // A truncated fd path cannot establish the identity of an installed file.
++  if (static_cast<size_t>(length) == buf.size()) return false;
++#endif
+   *realpath = std::string(&buf[0]);
+   return true;
+ }
+@@ -1317,6 +1322,37 @@ static void for_each_dt_needed(const soinfo* si, F action) {
+   }
+ }
+
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++// Called only after reading the actual fd's path. The supplied name and the
++// SONAME need not identify the mapped file (notably with android_dlopen_ext).
++void soinfo::check_kylessopen_textrel_file(const struct stat& loaded, off64_t file_offset) {
++  if (!has_text_relocations || file_offset != 0 || !S_ISREG(loaded.st_mode) ||
++      loaded.st_uid != 0 || (loaded.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
++    return;
++  }
++
++  static const char* const files[] = {
++    "/system/lib/egl/eglsubAndroid.so",
++    "/system/lib/egl/libEGL_adreno200.so",
++    "/system/lib/egl/libGLESv1_CM_adreno200.so",
++    "/system/lib/egl/libGLESv2_adreno200.so",
++    "/system/lib/libgsl.so",
++    "/system/lib/libsc-a2xx.so",
++  };
++  for (const char* path : files) {
++    if (strcmp(get_realpath(), path) != 0) continue;
++
++    // Compare the full ARM stat fields, before narrowing to soinfo's ino_t.
++    struct stat installed;
++    if (TEMP_FAILURE_RETRY(lstat(path, &installed)) == 0 && S_ISREG(installed.st_mode) &&
++        installed.st_dev == loaded.st_dev && installed.st_ino == loaded.st_ino) {
++      flags_ |= FLAG_KYLESSOPEN_ADRENO_TEXTREL;
++    }
++    return;
++  }
++}
++#endif
++
+ static soinfo* load_library(int fd, off64_t file_offset,
+                             LoadTaskList& load_tasks,
+                             const char* name, int rtld_flags,
+@@ -1363,7 +1399,8 @@ static soinfo* load_library(int fd, off64_t file_offset,
+   }
+
+   std::string realpath = name;
+-  if (!realpath_fd(fd, &realpath)) {
++  const bool have_fd_path = realpath_fd(fd, &realpath);
++  if (!have_fd_path) {
+     PRINT("warning: unable to get realpath for the library \"%s\". Will use given name.", name);
+     realpath = name;
+   }
+@@ -1389,6 +1426,10 @@ static soinfo* load_library(int fd, off64_t file_offset,
+     return nullptr;
+   }
+
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++  if (have_fd_path) si->check_kylessopen_textrel_file(file_stat, file_offset);
++#endif
++
+   for_each_dt_needed(si, [&] (const char* name) {
+     load_tasks.push_back(LoadTask::create(name, si));
+   });
+@@ -1404,7 +1445,17 @@ static soinfo* load_library(LoadTaskList& load_tasks,
+     if ((extinfo->flags & ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET) != 0) {
+       file_offset = extinfo->library_fd_offset;
+     }
+-    return load_library(extinfo->library_fd, file_offset, load_tasks, name, rtld_flags, extinfo);
++    int fd = extinfo->library_fd;
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++    // Keep the same open file through fstat, path resolution and all mappings.
++    fd = TEMP_FAILURE_RETRY(fcntl(fd, F_DUPFD_CLOEXEC, 0));
++    if (fd == -1) {
++      DL_ERR("cannot duplicate library fd for %s: %s", name, strerror(errno));
++      return nullptr;
++    }
++    auto fd_guard = make_scope_guard([fd]() { close(fd); });
++#endif
++    return load_library(fd, file_offset, load_tasks, name, rtld_flags, extinfo);
+   }
+
+   // Open the file.
+@@ -3017,8 +3068,15 @@ bool soinfo::link_image(const soinfo_list_t& global_group, const soinfo_list_t&
+     // Fail if app is targeting sdk version > 22
+     // TODO (dimitry): remove != __ANDROID_API__ check once http://b/20020312 is fixed
+ #if !defined(__i386__) // ffmpeg says that they require text relocations on x86
+-    if (get_application_target_sdk_version() != __ANDROID_API__
+-        && get_application_target_sdk_version() > 22) {
++    const uint32_t target_sdk = get_application_target_sdk_version();
++    bool allow_textrel = target_sdk <= 22 || target_sdk == __ANDROID_API__;
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++    if (target_sdk == 23 && (flags_ & FLAG_KYLESSOPEN_ADRENO_TEXTREL) != 0) {
++      DL_WARN("allowing SDK 23 text relocations for installed Adreno driver %s", get_realpath());
++      allow_textrel = true;
++    }
++#endif
++    if (!allow_textrel) {
+       PRINT("%s: has text relocations", get_realpath());
+       DL_ERR("%s: has text relocations", get_realpath());
+       return false;
+diff --git a/linker/linker.h b/linker/linker.h
+index 023b6721fb22f5c0829249b02c3e64608bc4e942..b9539c6a69bd5f6074286c95ec12ccf45def8cc5 100644
+--- a/linker/linker.h
++++ b/linker/linker.h
+@@ -91,6 +91,9 @@
+ #define FLAG_EXE        0x00000004 // The main executable
+ #define FLAG_LINKER     0x00000010 // The linker itself
+ #define FLAG_GNU_HASH   0x00000040 // uses gnu hash
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++#define FLAG_KYLESSOPEN_ADRENO_TEXTREL 0x00000080
++#endif
+ #define FLAG_NEW_SOINFO 0x40000000 // new soinfo format
+
+ #define SUPPORTED_DT_FLAGS_1 (DF_1_NOW | DF_1_GLOBAL | DF_1_NODELETE)
+@@ -318,6 +321,9 @@ struct soinfo {
+   void set_linked();
+   void set_linker_flag();
+   void set_main_executable();
++#if defined(KYLESSOPEN_ADRENO200_TEXTRELS)
++  void check_kylessopen_textrel_file(const struct stat& loaded, off64_t file_offset);
++#endif
+
+   void increment_ref_count();
+   size_t decrement_ref_count();
