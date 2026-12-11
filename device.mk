@@ -3,6 +3,7 @@
 DEVICE_PACKAGE_OVERLAYS += device/samsung/kylessopen/overlay
 
 $(call inherit-product, vendor/samsung/kylessopen/kylessopen-vendor.mk)
+$(call inherit-product, frameworks/native/build/phone-hdpi-512-dalvik-heap.mk)
 
 PRODUCT_PACKAGES += \
     LatinIME \
@@ -22,6 +23,8 @@ PRODUCT_COPY_FILES += \
 
 PRODUCT_AAPT_CONFIG := normal hdpi
 PRODUCT_AAPT_PREF_CONFIG := hdpi
+PRODUCT_DEFAULT_PROPERTY_OVERRIDES += ro.adb.secure=1
 PRODUCT_PROPERTY_OVERRIDES += \
-    ro.radio.noril=true \
+    ro.config.low_ram=true \
+    ro.radio.noril=1 \
     ro.sf.lcd_density=240

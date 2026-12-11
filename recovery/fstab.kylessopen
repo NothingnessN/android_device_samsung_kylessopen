@@ -1,4 +1,4 @@
-# CM13 recovery reads Android fs_mgr format. Ext4 is the default for formatting.
+# CM13 recovery reads fs_mgr format and probes ext4/F2FS. Keep ext4 first as the fallback.
 # <device>            <mount>    <type> <mount flags>                              <fs_mgr flags>
 /dev/block/mmcblk0p8  /boot      emmc   defaults                                  defaults
 /dev/block/mmcblk0p12 /recovery  emmc   defaults                                  defaults
