@@ -1,10 +1,10 @@
 # GT-S7560 (kylessopen) → CM13 porting notes
 
-**Current stage:** 1 — recon complete. **Port status: UNBUILT / UNVERIFIED.**
+**Current stage:** 2 — CM13 device tree and first-boot configuration staged. **Port status: UNBUILT / UNVERIFIED.**
 
-**Prepared:** This recon and the separate `device/samsung/kylessopen/BoardConfig.mk` baseline with `TARGET_KERNEL_CONFIG := karma_defconfig`. The target is Android 6.0.1, with the launcher as the first milestone. The staged BoardConfig still contains the CM11 userspace settings for review in stage 2.
+**Prepared:** `cm_kylessopen-userdebug` for Android 6.0.1, using the copied KarmaKernel working tree and `TARGET_KERNEL_CONFIG := karma_defconfig`. The first milestone is the launcher with display, touch, and USB ADB.
 
-**Unverified:** Kernel and Android build, image sizes, on-device partition geometry, boot, display, touch, ADB, and all peripheral behavior on CM13. Observations below come from source or binary inspection.
+**Boot blockers:** The unchanged kernel cannot load CM13's v30 policy. The current product has no usable GLES backend for SurfaceFlinger. Kernel and Android builds, image sizes, on-device partition geometry, recovery, and runtime behavior remain unverified.
 
 ## Local source of truth
 
@@ -13,7 +13,7 @@ Paths in the recon below are relative to `~/kylessopen-s7560` unless stated othe
 | Component | Baseline | Contents |
 | --- | --- | --- |
 | `device/` | `S7560/m` at `666fc991859d` | CM11 product, ramdisk, recovery hooks, overlays, userspace kernel headers, audio and lights sources, Java RIL source, GPU and other prebuilts. |
-| `KarmaKernel/` | `e652354610e0` **plus the current working-tree changes** | Linux 3.0.101 by the top-level `Makefile`. `arch/arm/configs/karma_defconfig` is the sole kernel config for this port. It selects MSM7x27A, `CONFIG_MACH_KYLE=y`, and `CONFIG_MACH_KYLE_HWREV=0x1`. The generated 3.0.8 comment in the defconfig is stale. |
+| `KarmaKernel/` | **Working tree**, clean at `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d` when copied | Linux 3.0.101 by the top-level `Makefile`. `arch/arm/configs/karma_defconfig` is the sole kernel config for this port. It selects MSM7x27A, `CONFIG_MACH_KYLE=y`, and `CONFIG_MACH_KYLE_HWREV=0x1`. The generated 3.0.8 comment in the defconfig is stale. |
 | `vendor/` | `e0ffab17398d` | Camera, sensors and Qualcomm modem/media blobs, Wi-Fi firmware, charging assets, prebuilt daemons, and vendor makefiles. |
 
 **Stale defconfig references in the supplied trees:**
@@ -25,10 +25,65 @@ Paths in the recon below are relative to `~/kylessopen-s7560` unless stated othe
 ### User changes, must be preserved
 
 - **Touch no-sleep:** `KarmaKernel/drivers/input/touchscreen/melfas_ts.c` registers `melfas_ts_early_suspend()` and `melfas_ts_late_resume()`. On the enabled `CONFIG_HAS_EARLYSUSPEND` path these callbacks log and leave the Melfas controller and IRQ active when the screen blanks and wakes. The separate power-cycle recovery and GPIO handling in this driver are also part of the baseline. Keep the Kyle Melfas and early-suspend config selections intact when changing the defconfig.
-- **1360 MHz overclock:** `KarmaKernel/arch/arm/mach-msm/acpuclock-7201.c:234` has the `1360000` kHz PLL4 entry in the GSM kylessopen clock table. `KarmaKernel/arch/arm/mach-msm/Kconfig:1429` also defaults `MSM_CPU_FREQ_MAX` to `1360000` when its min/max option is enabled; that option is off in `karma_defconfig`, so the clock-table change matters independently. Both edits are in the current working tree. Copy the working tree or transfer those diffs before baselining the port; cloning the HEAD commit alone would use the 1152 MHz values.
-- Compare those three files against the working-tree baseline before accepting the kernel patch series. Their current Git blob IDs are `cce6c982c680` (touch), `c28e36e1fd8d` (clock table), and `93f9c23c2ea5` (Kconfig).
+- **1360 MHz overclock:** `KarmaKernel/arch/arm/mach-msm/acpuclock-7201.c:234` has the `1360000` kHz PLL4 entry in the GSM kylessopen clock table. `KarmaKernel/arch/arm/mach-msm/Kconfig:1429` defaults `MSM_CPU_FREQ_MAX` to `1360000` when its min/max option is enabled; that option is off in `karma_defconfig`, so the clock-table change matters independently. The overclock and touch changes were committed by the user in `890f44ee` before the Stage 2 copy.
 
-## Device tree, partitions, and recovery
+Stage 2 copied the entire `~/kylessopen-s7560/KarmaKernel` working tree to `~/kylessopen-cm13/kernel/samsung/kylessopen/`, including its independent Git history. `cmp` and SHA-256 matched for each path below at copy time and at the end of Stage 2. Check the three protected source files against these hashes after **every** Stage 3 kernel patch. The defconfig hash records the starting point; required config changes belong in `karma_defconfig` and must preserve the selected Melfas and early-suspend paths.
+
+| Path relative to each kernel root | Matching SHA-256 |
+| --- | --- |
+| `drivers/input/touchscreen/melfas_ts.c` | `af0cf04535d7de03f02ea54d9ab778c24ef1c416b1301c1fd39730241164da6f` |
+| `arch/arm/mach-msm/acpuclock-7201.c` | `bd64e5d55481615f86b4c17f8d41b769d39509261cb62bd5609976b336b44ed3` |
+| `arch/arm/mach-msm/Kconfig` | `3c0b03bdd3f570cd3b7088a2eb1fa4d6fadf1916dd1a411867d1f654b18f9506` |
+| `arch/arm/configs/karma_defconfig` (baseline) | `94a06e0b555aef5ddd5cd90248582c605d58d807c9db8182051eeb601ce68759` |
+
+## Stage 2: first-boot product
+
+The port paths below are relative to `~/kylessopen-cm13`. Device files live under `device/samsung/kylessopen/`.
+
+1. **Product:** `AndroidProducts.mk`, `cm.mk`, `device.mk` and `vendorsetup.sh` register the 32-bit, non-telephony CM mini product. CM13 uses the generic ARMv7/NEON variant on the Cortex-A5 and 32-bit Binder protocol 7. The 480×800 hdpi product supplies the Melfas IDC, CM13-compatible key layouts and `lights.msm7x27a` for LCD/button backlight control.
+2. **Ramdisk:** CM13 imports `init.kylessopen.rc` and ueventd reads `ueventd.kylessopen.rc`, keyed by `androidboot.hardware=kylessopen`. The boot fstab mounts system, cache and data, and gives vold the removable SD path. It leaves `/efs`, `/persist` and the other modem partitions unmounted. The debug USB action selects `adb` after persistent properties load; CM13's legacy gadget action starts adbd on `/dev/android_adb`. The product enables RSA authorization with `ro.adb.secure=1`. A new host still needs framework/UI confirmation or an already trusted key.
+3. **Recovery:** `TARGET_RECOVERY_FSTAB` installs `recovery/fstab.kylessopen` as `/etc/recovery.fstab`. It describes boot `p8`, recovery `p12`, system `p16`, cache `p17` and data `p25`. Both fstabs provide ext4 and F2FS for cache/data; `encryptable=footer,length=-16384` on both data entries reserves 16 KiB when recovery formats either filesystem. Stock CM13 recovery supplies init and the power/volume key handling. The CM11 script that overwrites `mmcblk0p13` is excluded. No `/misc` mapping is known, so recovery bootloader-message reads/writes fail; recovery entry, interrupted-update behavior, and the partition geometry need handset checks.
+4. **SELinux:** `sepolicy/file_contexts` adds labels for raw eMMC paths, zram, KGSL, genlock and PMEM. `BoardConfig.mk` retains v30 and adds `androidboot.selinux=permissive` in `userdebug`. The baseline `karma_defconfig` also contains that argument in `CONFIG_CMDLINE` with `CONFIG_CMDLINE_EXTEND=y`. Stage 3 should remove the built-in duplicate so the product controls the boot argument. CM13 `user` init ignores a permissive request; `userdebug` init still requires a successful policy load before it selects permissive mode.
+5. **Blobs:** `proprietary-files.txt` has two active source-to-destination mappings: the Yamato PFP and PM4 firmware under `system/etc/firmware/`. The vendor include is required by the product. Extract from the existing CM11 device prebuilts:
+
+   ```sh
+   cd ~/kylessopen-cm13
+   device/samsung/kylessopen/extract-files.sh ~/kylessopen-s7560/device/prebuilt
+   ```
+
+   The scripts publish `vendor/samsung/kylessopen/kylessopen-vendor.mk` with a complete, checksum-named set under `proprietary/`. `setup-makefiles.sh` without arguments regenerates it from the extracted files. The port commits reference the kernel copy and generated vendor files by path; transfer the kernel checkout separately and rerun extraction in the server source tree. EGL libraries await Stage 4; the stock peripheral HALs, Wi-Fi modules, and non-PIE executables are outside the active list.
+6. **512 MB RAM:** `device.mk` inherits CM13's `phone-hdpi-512-dalvik-heap.mk` (5 MiB initial heap, 48 MiB growth limit, 128 MiB maximum) and sets `ro.config.low_ram=true`. Init calls `swapon_all` in `post-fs` after `/system` provides `mkswap`. The fstab provisions 128 MiB of LZ4 zram through the existing `disksize` node. CM13 tolerates the old driver's missing `max_comp_streams` node. Swap activation, boot memory, and expanded image sizes need measurement on the server/handset.
+
+### Peripheral startup and PIE replacements
+
+The Android framework, `mediaserver`, platform software codecs, and `audio.primary.default` stay in the first-boot product. `AudioService` needs the AudioFlinger Binder service even with no device audio hardware. CameraService has no device camera HAL to open. The device has no Wi-Fi module-load or supplicant/hostapd init entries. Init stops the stock `ril-daemon` before class startup, and `ro.radio.noril=1` tells CM13 connectivity to ignore mobile networks.
+
+All five stock executables below are ARM `ET_EXEC` with `/system/bin/linker` and fail CM13's PIE check. For each replacement, check `readelf -hW -lW -dW` for ARM ELF32 PIE (`ET_DYN`, interpreter and dependencies), then check symbols, service identity, SELinux labels and the device/socket ABI before adding a disabled-by-default service for subsystem testing.
+
+| Daemon | First boot | Deferred plan |
+| --- | --- | --- |
+| `rild` | Disabled | Build CM13 `hardware/ril/rild` with its matching `libril`. Compare the two local `libril-qc-1.so`/`libcm.so` pairs against the running CM11 device and select one matching family. Check `RIL_Init`, `RIL_Env` callbacks and Samsung parcel handling with that blob and `rild.libargs=-d /dev/smd0` before enabling telephony. |
+| `hostapd` | Deferred | Bring up station mode with CM13 `wpa_supplicant` and KarmaKernel-built `cfg80211`/`ath6kl_sdio` modules first. Build CM13 `external/wpa_supplicant_8/hostapd` with `BOARD_HOSTAPD_DRIVER := NL80211`; verify AP mode and the AR6003 firmware, and port only the ath6kl driver commands the stock firmware actually needs. |
+| `qmuxd` | Deferred | Build a PIE server from matching Qualcomm SMD/QMI userspace source if available, or use a verified compatible PIE set with its `libqmi` and `libdiag`. Check the radio/audio/Bluetooth `qmux_connect_socket` protocol and `/dev/smdcntl*` transport used by the CM11 clients before testing RIL. |
+| `netmgrd` | Deferred | Use a PIE Qualcomm data-stack build matched to the chosen `libqmi` and `libnetmgr`, or its compatible PIE vendor set. Verify rmnet control channels and reconcile routing with CM13 netd. Add it for mobile-data testing after basic RIL works. |
+| `rmt_storage` | Deferred | Use a 32-bit PIE daemon targeting KarmaKernel's `/dev/rmt_storage`, matching `RMT_STORAGE_SHRD_MEM_PARAM`, `RMT_STORAGE_WAIT_FOR_REQ`, `RMT_STORAGE_SEND_STATUS` and the shared-memory layout in `include/linux/rmt_storage_client.h`. Modern UIO/QMI-only daemons do not implement that ABI. Verify the stock `p10`/`p11` mapping and exercise bounded I/O on partition images before any modem storage writes. |
+
+The supplied trees have no confirmed compatible PIE `qmuxd`, `netmgrd` or `rmt_storage` replacements. Those services remain deferred if matching sources or binaries cannot be obtained.
+
+### SELinux v26 vs. v30
+
+The CM13 manifest pins `external/selinux` to `android-6.0.1_r81`; CM13 sepolicy invokes that `checkpolicy -M -c $(POLICYVERS)` for both boot and recovery. `ss/policydb.c` in KarmaKernel caps the supported format at v26. Policy load happens before init changes enforcing state, so both ramdisks are affected even in permissive mode.
+
+| Format added | What v26 loses and the consequence |
+| --- | --- |
+| 27 | Per-class default user, role and MLS range fields are omitted by the writer. Where used, new-object labeling follows the older fallback behavior. The checked CM13 platform policy has no explicit class defaults. |
+| 28 | Per-class default type is omitted, so explicit default-type inheritance, if introduced, would also change. |
+| 29 | Constraint type-name/type-set metadata is omitted; the writer still emits the ordinary constraint expressions and expanded name bitmaps. Review any policy-analysis or round-trip use that needs the original attribute names. |
+| 30 | The Marshmallow writer **rejects** `AVTAB_OP` entries for `<30`. CM13 uses per-command socket ioctl rules in `domain.te`, `shell.te`, `isolated_app.te` and `untrusted_app.te`; changing `POLICYVERS` to 26 alone fails policy generation. Removing those rules leaves ordinary class-wide `ioctl` allows where present, losing the SELinux command filter for operations such as MAC-address lookup and private socket ioctls. Removing the underlying allows instead can break legitimate networking or socket operations. |
+
+**Recommendation:** Keep v30 and backport policydb versions 27–30 and ioctl enforcement as a coherent Stage 3 series from an Android Marshmallow kernel, such as `android-msm-hammerhead-3.4-marshmallow-mr3`. Android's v30 AV table encodes `OPNUM`/`OPTYPE` and one byte before the bitmap; mainline Linux v4.4 v30 encodes xperms with both a discriminator and driver byte. Bumping `POLICYDB_VERSION_MAX` or mixing those readers can reject or misread the policy. Port the loader, AV table and conditional handling, AVC decision paths, and ioctl hooks together. Check Binder LSM hooks and tmpfs xattrs separately; either policy version still needs those kernel capabilities for correct enforcement and labeling. Consider v26 only as an isolated bring-up experiment with an audited reduced policy that compiles for both boot and recovery, with the ioctl coverage loss recorded.
+
+## Stage 1 recon: CM11 device tree, partitions, and recovery
 
 - `device/BoardConfig.mk` declares 32-bit `arm`, `armeabi-v7a`/`armeabi`, Cortex-A5, NEON, `msm7x27a`, and Adreno 200. The current flags use the ARM softfp calling convention. Boot parameters are `androidboot.hardware=kylessopen`, base `0x00200000`, page size `4096`, and flash block size `131072` (128 KiB). The target kernel path is `kernel/samsung/kylessopen`. The board declares Download Mode and no misc partition.
 - `device/AndroidProducts.mk` lists `kylessopen.mk` (`full_kylessopen`); `cm.mk` inherits it and CM's full phone product (`cm_kylessopen`). `vendorsetup.sh` adds `cm_kylessopen-userdebug`. `kylessopen.mk` copies the entire `ramdisk/` and `prebuilt/system/` and requests HALs from outside these checkouts. There is no local CM dependency manifest, device sepolicy, or extraction script. `setup-makefiles.sh` only generates vendor makefiles.
@@ -92,15 +147,17 @@ Recovery is set to reuse the CM11 `fstab.qcom`, with a custom CWM init/key mappi
 
 ## Next steps and 5.1 fallback
 
-1. Stage 2: preserve the current KarmaKernel working tree in the port copy, register the CM13 product, fix the ramdisk filenames, and carry over the CM11 fstab paths. Keep the product minimal and choose explicit vendor blob destinations. Defer optional daemons/HALs until the launcher and display can be tested.
-2. Stage 3: start with the SELinux policy format and required config gaps. Match any sync backport to the selected display path. Preserve and recheck the user's touch and frequency changes.
-3. Stage 4: resolve the specific EGL/`libgui`/genlock dependency chain and check loading in both SurfaceFlinger and an SDK 23 app. If the blob path fails, investigate a real software GLES2 compositor path with matching gralloc and framebuffer posting. Disabling HWUI by itself would not replace SurfaceFlinger's GLES implementation.
+1. Stage 3: address the v30 policy load and required kernel config gaps, and recheck the user's protected files after each patch. Match any sync backport to the selected display path.
+2. Stage 4: resolve the specific EGL/`libgui`/genlock dependency chain and check loading in both SurfaceFlinger and an SDK 23 app. If the blob path fails, investigate a real software GLES2 compositor path with matching gralloc and framebuffer posting. Disabling HWUI by itself would not replace SurfaceFlinger's GLES implementation.
+3. Server handoff: prepare `BUILD_RUNBOOK.md` and debug in order: boot → display → touch → ADB → Wi-Fi → RIL → audio → camera → sensors.
 
 **Decision:** Continue directly to Android 6.0.1. The checked sources give concrete reasons to keep **CM12.1 (Android 5.1.1) as a fallback**: it defaults to SELinux policy v26 and includes the integral display-ID overload under `ICS_CAMERA_BLOB` or `MR0_CAMERA_BLOB`; AOSP 5.1 also permits the 32-bit text relocations described above. If the v30 policy can neither be backported nor built compatibly, or the EGL stack can't run in CM13 and software GLES2 isn't feasible, switch to CM12.1 rather than committing to a broad kernel or graphics rewrite. Non-PIE executables and kernel/HAL compatibility still need attention on 5.1.
 
 ## Static checks and references
 
+- Stage 2 checked the product registration, explicit copy paths and unique destinations, boot/recovery fstab mappings and flags, init commands and trigger order, key layout labels, overlay XML, and SELinux context types against CM13 source. Both firmware files match their CM11 sources. Offline extraction checks covered repeat generation, a missing input, duplicate destinations, and concurrent runs. No build, `repo sync`, flash, or handset test was run.
+- SELinux references: [CM13 manifest](https://github.com/LineageOS/android/blob/cm-13.0/default.xml), [Marshmallow libsepol writer](https://android.googlesource.com/platform/external/selinux/+/android-6.0.1_r81/libsepol/src/write.c), [Android Marshmallow AV table](https://android.googlesource.com/kernel/msm/+/refs/heads/android-msm-hammerhead-3.4-marshmallow-mr3/security/selinux/ss/avtab.h), and [mainline Linux v4.4 AV table](https://github.com/torvalds/linux/blob/v4.4/security/selinux/ss/avtab.h).
 - Checked ELF headers, dynamic dependencies and selected symbols with `readelf`, `nm`, `c++filt` and `strings`, including `readelf -p .modinfo` for the Wi-Fi modules. Example: `nm -D --undefined-only device/prebuilt/system/lib/egl/eglsubAndroid.so | c++filt` from the original workspace.
 - Checked shell syntax with `sh -n`/`bash -n`, all eight device overlay XML files for well-formedness, the five fstab fields, init keywords against CM13, and selected defconfig settings against their Kconfig definitions and drivers. These are source checks, not a Kconfig-generated `.config`, an init boot log, or an Android build.
-- Branch comparisons used individual source files (about 1.4 MB in total). See CM13 [init and ueventd](https://github.com/LineageOS/android_system_core/tree/cm-13.0/init), [root init.rc](https://github.com/LineageOS/android_system_core/blob/cm-13.0/rootdir/init.rc), [fs_mgr](https://github.com/LineageOS/android_system_core/tree/cm-13.0/fs_mgr), [Binder build](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/libs/binder/Android.mk), [vold](https://github.com/LineageOS/android_system_vold/blob/cm-13.0/VolumeManager.cpp), and [policy build](https://github.com/LineageOS/android_external_sepolicy/blob/cm-13.0/Android.mk).
+- Stage 1 branch comparisons used individual source files (about 1.4 MB in total). See CM13 [init and ueventd](https://github.com/LineageOS/android_system_core/tree/cm-13.0/init), [root init.rc](https://github.com/LineageOS/android_system_core/blob/cm-13.0/rootdir/init.rc), [fs_mgr](https://github.com/LineageOS/android_system_core/tree/cm-13.0/fs_mgr), [Binder build](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/libs/binder/Android.mk), [vold](https://github.com/LineageOS/android_system_vold/blob/cm-13.0/VolumeManager.cpp), and [policy build](https://github.com/LineageOS/android_external_sepolicy/blob/cm-13.0/Android.mk).
 - Graphics and loader references: CM13 [EGL loader](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/opengl/libs/EGL/Loader.cpp), [SurfaceComposerClient](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/libs/gui/SurfaceComposerClient.cpp), [HWComposer](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/services/surfaceflinger/DisplayHardware/HWComposer.cpp), and [bionic linker](https://github.com/LineageOS/android_bionic/blob/cm-13.0/linker/linker.cpp). For comparison: CM12.1 [SurfaceComposerClient](https://github.com/LineageOS/android_frameworks_native/blob/cm-12.1/libs/gui/SurfaceComposerClient.cpp), [policy build](https://github.com/LineageOS/android_external_sepolicy/blob/cm-12.1/Android.mk), and AOSP [5.1.1 linker](https://android.googlesource.com/platform/bionic/+/android-5.1.1_r38/linker/linker.cpp).
