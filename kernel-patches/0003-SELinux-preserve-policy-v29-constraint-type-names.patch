@@ -1,0 +1,230 @@
+From 0b23db9a84025fcb3c7352de8328cd2b0534dd83 Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 00:31:16 +0300
+Subject: [PATCH 3/6] SELinux: preserve policy v29 constraint type names
+
+Read and write constraint type sets after the expanded names bitmap. Keep them for policy readback and free partial allocations on load failure; constraint decisions still use the expanded bitmap.
+
+Backport of 322ad938bc98 (Richard Haines) from android-msm-hammerhead-3.4-marshmallow-mr3.
+---
+ security/selinux/include/security.h |  3 +-
+ security/selinux/ss/constraint.h    |  1 +
+ security/selinux/ss/policydb.c      | 83 ++++++++++++++++++++++++++---
+ security/selinux/ss/policydb.h      |  7 +++
+ 4 files changed, 85 insertions(+), 9 deletions(-)
+
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index 8f869731..d44938a1 100755
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -33,13 +33,14 @@
+ #define POLICYDB_VERSION_ROLETRANS	26
+ #define POLICYDB_VERSION_NEW_OBJECT_DEFAULTS	27
+ #define POLICYDB_VERSION_DEFAULT_TYPE	28
++#define POLICYDB_VERSION_CONSTRAINT_NAMES	29
+ 
+ /* Range of policy versions we understand*/
+ #define POLICYDB_VERSION_MIN   POLICYDB_VERSION_BASE
+ #ifdef CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX
+ #define POLICYDB_VERSION_MAX	CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX_VALUE
+ #else
+-#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_DEFAULT_TYPE
++#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_CONSTRAINT_NAMES
+ #endif
+ 
+ /* Mask for just the mount related flags */
+diff --git a/security/selinux/ss/constraint.h b/security/selinux/ss/constraint.h
+index 149dda73..834cecd8 100755
+--- a/security/selinux/ss/constraint.h
++++ b/security/selinux/ss/constraint.h
+@@ -48,6 +48,7 @@ struct constraint_expr {
+ 	u32 op;			/* operator */
+ 
+ 	struct ebitmap names;	/* names */
++	struct type_set *type_names;	/* original policy names */
+ 
+ 	struct constraint_expr *next;   /* next expression */
+ };
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+index d3db927a..25845551 100755
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -143,6 +143,11 @@ static struct policydb_compat_info policydb_compat[] = {
+ 		.sym_num	= SYM_NUM,
+ 		.ocon_num	= OCON_NUM,
+ 	},
++	{
++		.version	= POLICYDB_VERSION_CONSTRAINT_NAMES,
++		.sym_num	= SYM_NUM,
++		.ocon_num	= OCON_NUM,
++	},
+ };
+ 
+ static struct policydb_compat_info *policydb_lookup_compat(int version)
+@@ -613,6 +618,17 @@ static int common_destroy(void *key, void *datum, void *p)
+ 	return 0;
+ }
+ 
++static void constraint_expr_destroy(struct constraint_expr *expr)
++{
++	ebitmap_destroy(&expr->names);
++	if (expr->type_names) {
++		ebitmap_destroy(&expr->type_names->types);
++		ebitmap_destroy(&expr->type_names->negset);
++		kfree(expr->type_names);
++	}
++	kfree(expr);
++}
++
+ static int cls_destroy(void *key, void *datum, void *p)
+ {
+ 	struct class_datum *cladatum;
+@@ -628,10 +644,9 @@ static int cls_destroy(void *key, void *datum, void *p)
+ 		while (constraint) {
+ 			e = constraint->expr;
+ 			while (e) {
+-				ebitmap_destroy(&e->names);
+ 				etmp = e;
+ 				e = e->next;
+-				kfree(etmp);
++				constraint_expr_destroy(etmp);
+ 			}
+ 			ctemp = constraint;
+ 			constraint = constraint->next;
+@@ -642,10 +657,9 @@ static int cls_destroy(void *key, void *datum, void *p)
+ 		while (constraint) {
+ 			e = constraint->expr;
+ 			while (e) {
+-				ebitmap_destroy(&e->names);
+ 				etmp = e;
+ 				e = e->next;
+-				kfree(etmp);
++				constraint_expr_destroy(etmp);
+ 			}
+ 			ctemp = constraint;
+ 			constraint = constraint->next;
+@@ -1156,9 +1170,35 @@ bad:
+ 	return rc;
+ }
+ 
+-static int read_cons_helper(struct constraint_node **nodep, int ncons,
+-			    int allowxtarget, void *fp)
++static int type_set_read(struct constraint_expr *expr, void *fp)
++{
++	struct type_set *types;
++	__le32 flags;
++	int rc;
++
++	types = kzalloc(sizeof(*types), GFP_KERNEL);
++	if (!types)
++		return -ENOMEM;
++	expr->type_names = types;
++
++	rc = ebitmap_read(&types->types, fp);
++	if (rc)
++		return rc;
++	rc = ebitmap_read(&types->negset, fp);
++	if (rc)
++		return rc;
++	rc = next_entry(&flags, fp, sizeof(flags));
++	if (rc)
++		return rc;
++	types->flags = le32_to_cpu(flags);
++	return 0;
++}
++
++static int read_cons_helper(struct policydb *p, struct constraint_node **nodep,
++			    int ncons, int allowxtarget, void *fp)
+ {
++	bool has_type_names =
++		p->policyvers >= POLICYDB_VERSION_CONSTRAINT_NAMES;
+ 	struct constraint_node *c, *lc;
+ 	struct constraint_expr *e, *le;
+ 	__le32 buf[3];
+@@ -1225,6 +1265,11 @@ static int read_cons_helper(struct constraint_node **nodep, int ncons,
+ 				rc = ebitmap_read(&e->names, fp);
+ 				if (rc)
+ 					return rc;
++				if (has_type_names) {
++					rc = type_set_read(e, fp);
++					if (rc)
++						return rc;
++				}
+ 				break;
+ 			default:
+ 				return -EINVAL;
+@@ -1301,7 +1346,7 @@ static int class_read(struct policydb *p, struct hashtab *h, void *fp)
+ 			goto bad;
+ 	}
+ 
+-	rc = read_cons_helper(&cladatum->constraints, ncons, 0, fp);
++	rc = read_cons_helper(p, &cladatum->constraints, ncons, 0, fp);
+ 	if (rc)
+ 		goto bad;
+ 
+@@ -1311,7 +1356,8 @@ static int class_read(struct policydb *p, struct hashtab *h, void *fp)
+ 		if (rc)
+ 			goto bad;
+ 		ncons = le32_to_cpu(buf[0]);
+-		rc = read_cons_helper(&cladatum->validatetrans, ncons, 1, fp);
++		rc = read_cons_helper(p, &cladatum->validatetrans, ncons,
++				      1, fp);
+ 		if (rc)
+ 			goto bad;
+ 	}
+@@ -2752,9 +2798,25 @@ static int common_write(void *vkey, void *datum, void *ptr)
+ 	return 0;
+ }
+ 
++static int type_set_write(struct type_set *types, void *fp)
++{
++	__le32 flags = cpu_to_le32(types->flags);
++	int rc;
++
++	rc = ebitmap_write(&types->types, fp);
++	if (rc)
++		return rc;
++	rc = ebitmap_write(&types->negset, fp);
++	if (rc)
++		return rc;
++	return put_entry(&flags, sizeof(flags), 1, fp);
++}
++
+ static int write_cons_helper(struct policydb *p, struct constraint_node *node,
+ 			     void *fp)
+ {
++	bool has_type_names =
++		p->policyvers >= POLICYDB_VERSION_CONSTRAINT_NAMES;
+ 	struct constraint_node *c;
+ 	struct constraint_expr *e;
+ 	__le32 buf[3];
+@@ -2783,6 +2845,11 @@ static int write_cons_helper(struct policydb *p, struct constraint_node *node,
+ 				rc = ebitmap_write(&e->names, fp);
+ 				if (rc)
+ 					return rc;
++				if (has_type_names) {
++					rc = type_set_write(e->type_names, fp);
++					if (rc)
++						return rc;
++				}
+ 				break;
+ 			default:
+ 				break;
+diff --git a/security/selinux/ss/policydb.h b/security/selinux/ss/policydb.h
+index 0d5c6fba..62a71fc5 100755
+--- a/security/selinux/ss/policydb.h
++++ b/security/selinux/ss/policydb.h
+@@ -153,6 +153,13 @@ struct cond_bool_datum {
+ 
+ struct cond_node;
+ 
++/* Preserve source type sets for policy readback; decisions use names. */
++struct type_set {
++	struct ebitmap types;
++	struct ebitmap negset;
++	u32 flags;
++};
++
+ /*
+  * The configuration data includes security contexts for
+  * initial SIDs, unlabeled file systems, TCP and UDP port numbers,
