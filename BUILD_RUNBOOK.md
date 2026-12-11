@@ -1,0 +1,346 @@
+# GT-S7560 (kylessopen) CM13 build and bring-up runbook
+
+**UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. The current tree is a kernel, ramdisk and recovery baseline. It has no usable GLES2 compositor path; a successful build of this baseline would be useful for boot diagnostics but would not establish a launcher boot. [PORTING_NOTES.md](PORTING_NOTES.md#stage-4-graphics-decision) recommends a Mesa softpipe and synchronous fbdev trial. That integration has not been implemented.
+
+Source milestones: Stage 2 `628e288`, Stage 3 `3173d80`, and Stage 4 graphics review `8f5e60e5de8eef2fa4eb890df912427a8e8a0ac4` in the port repo. The separate KarmaKernel `cm13-port` checkout is at `6037f0ebfe6231e2f8508613627ad6c175d89e67`. Record the actual port, kernel and platform commits for each server build; `git log -1 -- BUILD_RUNBOOK.md` in the handoff repo identifies this runbook revision. All commands below are for the build server or the test handset as indicated.
+
+## 1. Build host and source placement
+
+- Use a dedicated x86_64 Linux build environment with a case-sensitive filesystem and a source path without spaces. Plan for 8 CPU threads, 16–32 GiB RAM, swap if needed for Java, and at least 150 GiB free for source, build outputs and artifacts. Allow more space for a second output tree or ccache. Start at `JOBS=8` and reduce parallelism if the host swaps heavily or kills a compiler.
+- Use OpenJDK 8 and Python 2.7 for the CM13 build (check `java -version`, `javac -version`, `python --version`). `build/core/main.mk` accepts Java 7 or 8. Keep the Python used by CM13's build tools separate from the interpreter required by the server's `repo` launcher. An Ubuntu 16.04-era build userland is a starting point for old host-binary dependencies. Typical package names there: `build-essential`, `git`, `gnupg`, `flex`, `bison`, `gperf`, `curl`, `zip`, `unzip`, `rsync`, `bc`, `cpio`, `file`, `libxml2-utils`, `xsltproc`, `gcc-multilib`, `g++-multilib`, `libc6-dev-i386`, `lib32z1-dev`, `lib32ncurses5-dev`, `libncurses5-dev`, `zlib1g-dev`, `libssl-dev`, `libgl1-mesa-dev`, `libx11-dev`, `liblz4-tool`, `openjdk-8-jdk` and `python2.7`. Record the host versions. If an old executable fails to start, check `file` and `ldd` for its host ABI and missing libraries. For the image and handset steps have `e2fsprogs`, `kmod`, `usbutils`, ADB and a Heimdall release known to work with the handset.
+- Provision the build server with the [`LineageOS/android` manifest, `cm-13.0`](https://github.com/LineageOS/android/blob/cm-13.0/default.xml). Its GitHub projects use `refs/heads/cm-13.0`; the AOSP remote uses `refs/tags/android-6.0.1_r81`. This includes `external/selinux` and `external/mesa3d`, with `external/sepolicy` on the CM branch. Preserve the manifest's root `Makefile` copy and use its `vendor/cm`, `build`, `bootable/recovery`, `frameworks/*`, and `system/core` projects together. Save a resolved manifest with `repo manifest -r` from the provisioned tree. Record any local patches in each project separately. A CM11 or CM12.1 tree cannot serve as the platform root.
+
+Use separate directories for the port handoff, the server's full CM13 tree and a build record. In a Bash shell on the server, set these to the provisioned paths:
+
+```bash
+TOP=/srv/android/cm13
+HANDOFF=/srv/handoff/kylessopen-cm13
+DUMP=/srv/offline/kylessopen-dump
+RECORD=/srv/build-records/kylessopen/first-trial
+KERNEL_SRC="$TOP/kernel/samsung/kylessopen"
+mkdir -p "$RECORD"
+cd "$TOP"
+repo manifest -r > "$RECORD/manifest.xml"
+git -C "$HANDOFF" rev-parse HEAD > "$RECORD/port-commit.txt"
+```
+
+Place the handoff's `device/samsung/kylessopen/` in the same path under `$TOP`, and its `kernel-patches/`, `PORTING_NOTES.md` and `KERNEL_PATCHES.md` at `$TOP`. Use a fresh device directory or compare an existing one to the exact handoff revision before using it. Place the independent KarmaKernel checkout, with its `.git` directory and tags, at `$KERNEL_SRC`. A normal checkout of the Stage 3 tip is preferred; a bare source snapshot loses the release suffix inputs. The port repo deliberately omits this checkout and the generated `vendor/samsung/kylessopen/` from its history. No roomservice project substitutions are required.
+
+## 2. Kernel provenance and Stage 3 replay
+
+The original baseline is `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d`, with tree `60e73b9367df5feb1c8e55e3f5a0cda2a875b34a`. The exported patches are ordered as follows. Matching tree IDs verify the code even if `git am` assigns different commit IDs on the server.
+
+| Patch | Original commit | Expected tree |
+| --- | --- | --- |
+| `0001` policy v27 object defaults | `15a19984` | `8dc2de6553383c965af33f615a85efcc7ba7694d` |
+| `0002` policy v28 type defaults | `8add0a75` | `1635f8e6f9e609e2f30a24ab2b6d4c1082bf84b3` |
+| `0003` policy v29 constraint type names | `0b23db9a` | `6011be46d6862ababe37986fbc450c3d66594e13` |
+| `0004` Android v30 ioctl operations | `e4b592a7` | `34e6be1e1d88b2fc53caf91524553c3e5122c62f` |
+| `0005` Binder LSM | `a1025b1a` | `3abe328ae4e2edcc51a19d18b3f6a8d767162d57` |
+| `0006` CM13 defconfig | `6037f0eb` | `69f765c9cafc62df3898a6e07274ae10db059b70` |
+
+From the kernel root, run `sh /tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh ../../../PORTING_NOTES.md` if the Stage 3 helper was provisioned. If it is missing, recreate it outside the source tree from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved). Use it before replay, immediately after **every** kernel commit, and before building. Stop on any mismatch. The three checks that passed during the static review are:
+
+| Kernel path | SHA-256 |
+| --- | --- |
+| `drivers/input/touchscreen/melfas_ts.c` | `af0cf04535d7de03f02ea54d9ab778c24ef1c416b1301c1fd39730241164da6f` |
+| `arch/arm/mach-msm/acpuclock-7201.c` | `bd64e5d55481615f86b4c17f8d41b769d39509261cb62bd5609976b336b44ed3` |
+| `arch/arm/mach-msm/Kconfig` | `3c0b03bdd3f570cd3b7088a2eb1fa4d6fadf1916dd1a411867d1f654b18f9506` |
+
+```bash
+CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
+if [ ! -f "$CHECK" ]; then
+    CHECK="$RECORD/check-protected.sh"
+    cat > "$CHECK" <<'SH'
+#!/bin/sh
+set -eu
+checksums=$(awk -F'`' '
+    $2 == "drivers/input/touchscreen/melfas_ts.c" ||
+    $2 == "arch/arm/mach-msm/acpuclock-7201.c" ||
+    $2 == "arch/arm/mach-msm/Kconfig" { print $4 "  " $2; count++ }
+    END { if (count != 3) exit 1 }
+' "$1")
+printf '%s\n' "$checksums" | sha256sum --check --strict
+SH
+fi
+```
+
+If the Stage 3 tip was supplied, verify the clean checkout, its expected tree and the hashes and skip replay. If only the baseline was supplied, run the following with a configured local Git committer. On a conflict save `git am --show-current-patch` and `git status`; abort that replay with `git am --abort` rather than force-applying to a different base.
+
+```bash
+(
+    set -eu
+    export LC_ALL=C
+    cd "$KERNEL_SRC"
+    test "$(git rev-parse --show-toplevel)" = "$PWD"
+    test -z "$(git status --porcelain)"
+    test "$(git rev-parse HEAD)" = 890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d
+    sh "$CHECK" ../../../PORTING_NOTES.md
+    git checkout -b cm13-port-replay
+    patches=("$TOP"/kernel-patches/000[1-6]-*.patch)
+    trees=(8dc2de6553383c965af33f615a85efcc7ba7694d
+           1635f8e6f9e609e2f30a24ab2b6d4c1082bf84b3
+           6011be46d6862ababe37986fbc450c3d66594e13
+           34e6be1e1d88b2fc53caf91524553c3e5122c62f
+           3abe328ae4e2edcc51a19d18b3f6a8d767162d57
+           69f765c9cafc62df3898a6e07274ae10db059b70)
+    test "${#patches[@]}" -eq "${#trees[@]}"
+    for index in "${!patches[@]}"; do
+        git apply --check "${patches[$index]}"
+        git am "${patches[$index]}"
+        sh "$CHECK" ../../../PORTING_NOTES.md
+        test "$(git rev-parse 'HEAD^{tree}')" = "${trees[$index]}"
+    done
+    git log -7 --format='%H %T %s' > "$RECORD/kernel-commits.txt"
+)
+```
+
+## 3. Offline firmware and exact build targets
+
+From `$TOP`, extract from a provisioned dump with `system/` at its root. The two Yamato files are the entire active proprietary list. Confirm the generated makefile and the hashes in the selected extraction set:
+
+```bash
+cd "$TOP"
+device/samsung/kylessopen/extract-files.sh "$DUMP" || exit 1
+VENDOR_MK=vendor/samsung/kylessopen/kylessopen-vendor.mk
+test -s "$VENDOR_MK" || exit 1
+FIRMWARE_DIR="$(dirname "$(readlink -f "$VENDOR_MK")")/system/etc/firmware"
+(
+    cd "$FIRMWARE_DIR" || exit 1
+    sha256sum --check --strict <<'SUMS'
+28272f52d06aa44f7e2d624de7187755c8215a054d3c8e8e6d0656cd9ab13540  yamato_pfp.fw
+3237f5347bec0a00db475933f39724099aa8a96bc571c49a6df0b132c002cd36  yamato_pm4.fw
+SUMS
+) || exit 1
+```
+
+Start with a fresh, absolute `OUT_DIR` so `O=` resolves correctly from the kernel directory. Before building the baseline, verify the clean Stage 3 kernel tree and rerun the protected-hash check from its root. Use the two CM13 manifest toolchains: `arm-eabi-4.8` for the kernel, `arm-linux-androideabi-4.9` for Android ARM userspace. `vendor/cm/build/tasks/kernel.mk` uses `karma_defconfig` and builds an ARM `zImage` and the configured modules. It packages the kernel in both boot and recovery. Keep `TARGET_USES_64_BIT_BINDER` unset on this product (Binder protocol 7).
+
+```bash
+cd "$TOP"
+export LC_ALL=C TZ=UTC
+(
+    set -o pipefail
+    cd "$KERNEL_SRC" || exit 1
+    test -d .git && test -z "$(git status --porcelain)" || exit 1
+    test "$(git rev-parse 'HEAD^{tree}')" = 69f765c9cafc62df3898a6e07274ae10db059b70 || exit 1
+    sh "$CHECK" ../../../PORTING_NOTES.md | tee "$RECORD/protected-hashes.txt" || exit 1
+    git log -7 --format='%H %T %s' > "$RECORD/kernel-commits.txt" || exit 1
+    git describe --always --dirty > "$RECORD/kernel-description.txt"
+) || exit 1
+export OUT_DIR="$TOP/out"
+export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+source build/envsetup.sh
+lunch cm_kylessopen-userdebug || exit 1
+test "$(get_build_var TARGET_DEVICE)" = kylessopen || exit 1
+export KERNEL_TOOLCHAIN="$TOP/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin"
+export KERNEL_TOOLCHAIN_PREFIX=arm-eabi-
+CROSS_COMPILE="$KERNEL_TOOLCHAIN/$KERNEL_TOOLCHAIN_PREFIX"
+USER_GCC="$TOP/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-gcc"
+test -x "${CROSS_COMPILE}gcc" && test -x "$USER_GCC" || exit 1
+unset USE_CCACHE
+JOBS=8
+PRODUCT_OUT=$(get_abs_build_var PRODUCT_OUT)
+HOST_BIN=$(get_abs_build_var HOST_OUT_EXECUTABLES)
+KERNEL_OUT="$(get_abs_build_var TARGET_OUT_INTERMEDIATES)/KERNEL_OBJ"
+set -o pipefail
+make -j"$JOBS" bootimage recoveryimage 2>&1 | tee "$RECORD/build-boot-recovery.log" || exit 1
+make -j"$JOBS" systemimage simg2img_host 2>&1 | tee "$RECORD/build-system.log" || exit 1
+# For the recovery-install path, build a full test OTA from the same sources and output directory:
+make -j"$JOBS" otapackage 2>&1 | tee "$RECORD/build-ota.log" || exit 1
+```
+
+With default `OUT_DIR`, images are at `out/target/product/kylessopen/{boot.img,recovery.img,system.img}` and kernel output is in `out/target/product/kylessopen/obj/KERNEL_OBJ/`. The OTA target prints the path to the `cm_kylessopen-ota-*.zip`. Use the exact artifact path from this log. Verify that the build output contains v30 policy for **both** ramdisks (CM13 `checkpolicy -M -c 30`; inspect `$PRODUCT_OUT/root/sepolicy` and `$PRODUCT_OUT/recovery/root/sepolicy`). Verify `ro.adb.secure=1` in both built `default.prop` files. Keep `mediaserver` and `audio.primary.default`; Wi-Fi enablement, device RIL, camera and hardware audio remain deferred. A baseline image may fail at SurfaceFlinger even after all of these host checks pass.
+
+## 4. Kernel and module reproducibility
+
+Archive the manifest, device changes, a clean kernel commit/tree, tags (`git describe --always --dirty`), exact compiler and binutils versions, build logs and image checksums. Record any `LOCALVERSION`, `KBUILD_BUILD_*`, timestamp and compiler flags used. For comparable kernel builds use the same `KBUILD_BUILD_USER`, `KBUILD_BUILD_HOST`, `KBUILD_BUILD_VERSION` and `KBUILD_BUILD_TIMESTAMP` values. Keep `CONFIG_LOCALVERSION="-KarmaKernel"` and `CONFIG_LOCALVERSION_AUTO=y`. The old `scripts/setlocalversion` derives the suffix from Git; identical source trees with different commit IDs, tag histories or dirty state can have different releases.
+
+Check the generated `$KERNEL_OUT/.config` for `CONFIG_CMDLINE_FROM_BOOTLOADER=y`, `CONFIG_CPUSETS=y`, `CONFIG_CGROUP_MEM_RES_CTLR=y`, `CONFIG_TMPFS_XATTR=y`, `CONFIG_ANDROID_BINDER_IPC=y`, `CONFIG_HAS_EARLYSUSPEND=y` and both `CONFIG_TOUCHSCREEN_MELFAS_KYLE{,_G2}=y`. `CONFIG_CGROUP_MEM_RES_CTLR_SWAP` stays off. Archive from the integrated image build before changing the tree or output. `vendor/cm/build/tasks/kernel.mk` stages in-tree modules under `/system/lib/modules` by default; staging a module does not load it.
+
+```bash
+CFG80211="$KERNEL_OUT/net/wireless/cfg80211.ko"
+ATH6KL="$KERNEL_OUT/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko"
+mkdir -p "$RECORD/kernel"
+cp "$KERNEL_OUT/.config" "$KERNEL_OUT/Module.symvers" "$KERNEL_OUT/System.map" \
+   "$KERNEL_OUT/include/config/kernel.release" "$KERNEL_OUT/arch/arm/boot/zImage" \
+   "$CFG80211" "$ATH6KL" "$RECORD/kernel/" || exit 1
+{
+    "${CROSS_COMPILE}gcc" --version
+    "${CROSS_COMPILE}ld" --version
+    "$USER_GCC" --version
+    sha256sum "${CROSS_COMPILE}gcc" "${CROSS_COMPILE}ld" "$USER_GCC"
+} > "$RECORD/toolchains.txt"
+```
+
+For the later Wi-Fi experiment, `CONFIG_CFG80211=m`, `CONFIG_ATH6KL=m`, `CONFIG_ATH6KL_SDIO=m` and `CONFIG_MODVERSIONS=y` should be present. Rebuild the in-tree pair from the full kernel build above, keeping its output directory, compiler and environment. Stop if the source, prepared config, release or symbol versions differ from the kernel in `boot.img`.
+
+```bash
+cmp "$RECORD/kernel/zImage" "$KERNEL_OUT/arch/arm/boot/zImage" || exit 1
+cmp "$RECORD/kernel/.config" "$KERNEL_OUT/.config" || exit 1
+cmp "$RECORD/kernel/kernel.release" "$KERNEL_OUT/include/config/kernel.release" || exit 1
+cmp "$RECORD/kernel/Module.symvers" "$KERNEL_OUT/Module.symvers" || exit 1
+make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" \
+     -j"$JOBS" modules 2>&1 | tee "$RECORD/build-modules.log" || exit 1
+cmp "$RECORD/kernel/.config" "$KERNEL_OUT/.config" || exit 1
+cmp "$RECORD/kernel/kernel.release" "$KERNEL_OUT/include/config/kernel.release" || exit 1
+cmp "$RECORD/kernel/Module.symvers" "$KERNEL_OUT/Module.symvers" || exit 1
+readelf -h -p .modinfo "$CFG80211" "$ATH6KL"
+sha256sum "$KERNEL_OUT/arch/arm/boot/zImage" "$CFG80211" "$ATH6KL"
+```
+
+`modules_prepare` alone cannot supply versioned symbol CRCs. Check both `.ko` files for ARM ELF32, exact release/vermagic and dependencies. Compare `modprobe --dump-modversions FILE` (or `--show-modversions` on the installed kmod) against the matching symbols in `Module.symvers`. Check the handset's `uname -r` before loading `cfg80211.ko` and then `ath6kl_sdio.ko`. The stock `3.0.8-1230914` modules do not match. Confirm the kernel probe requests the correct AR6003 hw2.1.1 `ath6k/AR6003/hw2.1.1/{bdata.bin,fw-4.bin}` files before testing station mode. See [KERNEL_PATCHES.md](KERNEL_PATCHES.md#wi-fi-module-rebuild-on-the-server).
+
+## 5. Image inspection and fit gates
+
+Measure actual bytes; a ZIP's size, `du`, or the sparse file length cannot establish fit. Expand sparse `system.img` using CM13's host `simg2img`; if the input is already raw ext4, use it directly. Check the ext4 image read-only and archive the raw/sparse sizes and hashes:
+
+```bash
+SYSTEM_IMG="$PRODUCT_OUT/system.img"
+SYSTEM_RAW="$SYSTEM_IMG"
+test -s "$SYSTEM_IMG" || exit 1
+if [ "$(od -An -tx1 -N4 "$SYSTEM_IMG" | tr -d '[:space:]')" = 3aff26ed ]; then
+    SYSTEM_RAW="$RECORD/system.raw.img"
+    "$HOST_BIN/simg2img" "$SYSTEM_IMG" "$SYSTEM_RAW" || exit 1
+fi
+file "$SYSTEM_RAW"
+e2fsck -fn "$SYSTEM_RAW" || exit 1
+stat -c '%s %n' "$PRODUCT_OUT/boot.img" "$PRODUCT_OUT/recovery.img" "$SYSTEM_IMG" "$SYSTEM_RAW" \
+    | tee "$RECORD/image-sizes.txt" || exit 1
+sha256sum "$PRODUCT_OUT/boot.img" "$PRODUCT_OUT/recovery.img" "$SYSTEM_IMG" "$SYSTEM_RAW" \
+    > "$RECORD/images.sha256"
+```
+
+The limits and block paths below are declarations in `BoardConfig.mk` and the fstabs, not a measured PIT. Each image must fit both the declared limit (where set) and the verified partition capacity. Record ext4/F2FS state and capacity of cache and data separately. Build limits include 131,072-byte flash block granularity and a 16 KiB data footer reservation in the fstabs.
+
+| Role | Expected eMMC node | Declared limit (bytes) |
+| --- | --- | ---: |
+| Boot (complete packed image) | `/dev/block/mmcblk0p8` | 12,582,912 |
+| Recovery (complete packed image) | `/dev/block/mmcblk0p12` | 12,582,912 |
+| System (expanded ext4) | `/dev/block/mmcblk0p16` | 1,258,291,200 |
+| Cache | `/dev/block/mmcblk0p17` | Not declared |
+| Data | `/dev/block/mmcblk0p25` | 1,946,804,224 |
+| EFS / persist | `/dev/block/mmcblk0p19` / `/dev/block/mmcblk0p11` | Out of the write set |
+
+Compare the generated boot **and** recovery headers with images known to boot on this GT-S7560. Check magic/wrapping, page size, physical kernel/ramdisk/tags addresses, second stage or DT expectations, and any required trailer. `BoardConfig.mk` declares base `0x00200000` and page size 4096; CM13 `mkbootimg.c` defaults produce kernel `0x00208000`, ramdisk `0x01200000`, and tags `0x00200100` with that base. Verify the actual values instead of assuming the bootloader accepts them. Both built images should have `androidboot.hardware=kylessopen` and one `androidboot.selinux=permissive` for this userdebug trial. Compare the stock arguments for board/bootloader requirements.
+
+For trusted legacy `ANDROID!` images at offset zero, this header-only inspection follows `system/core/mkbootimg/bootimg.h`. If the stock image uses another container, inspect it with its matching unpacker and resolve the difference before flashing.
+
+```bash
+python3 - "$RECORD/stock/boot.img" "$RECORD/stock/recovery.img" \
+    "$PRODUCT_OUT/boot.img" "$PRODUCT_OUT/recovery.img" <<'PY'
+import struct
+import sys
+
+header = struct.Struct('<8s10I16s512s32s1024s')
+for path in sys.argv[1:]:
+    with open(path, 'rb') as image:
+        data = image.read(header.size)
+    if len(data) != header.size or data[:8] != b'ANDROID!':
+        sys.exit(f'{path}: expected a legacy ANDROID! header at offset zero')
+    fields = header.unpack(data)
+    _, kernel_size, kernel, ramdisk_size, ramdisk, second_size, second, tags, page, dt, _ = fields[:11]
+    board, cmdline, _, extra = fields[11:]
+    cmdline = cmdline.split(b'\0', 1)[0]
+    if len(cmdline) == 511:
+        cmdline += extra.split(b'\0', 1)[0]
+    print(path, 'page', page, 'board', board.split(b'\0', 1)[0])
+    print(f'  kernel {kernel:#010x} ({kernel_size} B), ramdisk {ramdisk:#010x} ({ramdisk_size} B)')
+    print(f'  tags {tags:#010x}, second {second:#010x} ({second_size} B), DT {dt} B')
+    print(' ', cmdline.decode('ascii', errors='replace'))
+PY
+```
+
+## 6. Handset preparation, Download Mode and recovery
+
+1. **Record stock evidence before any write.** Identify the phone as GT-S7560. Preserve verified boot, recovery, system and user-data backups and a matching stock restore set; keep EFS and persist backups separately. Measure the actual nodes from the running known-good ROM or a trusted recovery. Save eMMC extents and logical block size; Linux `/sys/class/block/*/{start,size}` values count 512-byte sectors. Compare with `blockdev --getsize64` when available. Identify the partition by matching role and extent to the handset PIT, not by equating the PIT identifier to `pN`.
+
+   ```bash
+   adb shell 'cat /proc/partitions; cat /sys/class/block/mmcblk0/queue/logical_block_size
+   for n in 8 12 16 17 25 19 11; do
+       echo "mmcblk0p$n"
+       cat /sys/class/block/mmcblk0p$n/start /sys/class/block/mmcblk0p$n/size
+   done' > "$RECORD/emmc-extents.txt"
+   ```
+
+2. **Read the existing PIT.** Enter Samsung Download Mode (typically Volume Down + Home + Power from off, then confirm on screen; confirm on stock first). Use a host with a direct USB connection. Save and inspect the downloaded PIT. Reconcile partition names, IDs, ranges and units with the recorded eMMC geometry. Save a checksum and the verified flash arguments. In Heimdall 1.4.2, `flash --pit …` without `--repartition` compares the local PIT to the connected handset and aborts on a mismatch. Use the PIT only for that comparison.
+
+   ```bash
+   heimdall detect
+   heimdall download-pit --output "$RECORD/kylessopen.pit"
+   heimdall print-pit --file "$RECORD/kylessopen.pit" > "$RECORD/kylessopen-pit.txt"
+   sha256sum "$RECORD/kylessopen.pit"
+   ```
+
+3. **Test recovery by itself.** Use a fresh Download Mode session after the read. Once the header, capacity and restore checks pass, set `RECOVERY_PIT_ID` to the *numeric identifier verified for recovery on this handset*. Heimdall accepts numeric partition flags. After flashing with `--no-reboot`, exit Download Mode directly to recovery (typically Volume Up + Home + Power; verify on stock). For another Heimdall action in the same held session use `--resume`; omit it in a fresh session.
+
+   ```bash
+   : "${RECOVERY_PIT_ID:?set the verified recovery PIT identifier}"
+   heimdall flash --pit "$RECORD/kylessopen.pit" \
+       "--$RECOVERY_PIT_ID" "$PRODUCT_OUT/recovery.img" --no-reboot
+   ```
+
+   Check the recovery display, power/volume input, v30 policy load and partition access without formatting. Record ext4 system and the existing ext4/F2FS cache and data. CM13 recovery can mount cache for logs, and its userdebug `setup_adbd()` attempts to mount data to read ADB keys; use backed-up test storage. `/misc` has no verified mapping, so recovery bootloader-message errors are expected. Use the hardware entry and confirm direct return to Download Mode. Stop on geometry or unexpected write failures. The CM11 `mmcblk0p13` overwrite hook is excluded.
+
+4. **Install a matched boot and system.** Preferred after recovery passes: inspect the full, matching `cm_kylessopen-ota-*.zip` from this build. Read `META-INF/com/google/android/updater-script`, check its `kylessopen` assertion, boot/system destinations, any cache use and recovery-restoration behavior, and ensure the test recovery trusts the signing key. Apply the ZIP from readable removable SD or select recovery's ADB sideload action, then `adb sideload "$OTA"` with `OTA` set to the verified ZIP. Sideload is its own recovery transport. Preserve cache/data until any incompatible filesystem or userdata migration has been diagnosed and backed up.
+
+   If Download Mode is the verified install route for **raw ext4 system** on this handset, use the recorded numeric IDs for both partitions and the expanded image from section 5. The boot ramdisk needs the matching CM13 system; pairing it with the stock system is not a meaningful bring-up test.
+
+   ```bash
+   : "${SYSTEM_PIT_ID:?set the verified system PIT identifier}"
+   : "${BOOT_PIT_ID:?set the verified boot PIT identifier}"
+   heimdall flash --pit "$RECORD/kylessopen.pit" "--$SYSTEM_PIT_ID" "$SYSTEM_RAW" \
+       "--$BOOT_PIT_ID" "$PRODUCT_OUT/boot.img" --no-reboot
+   ```
+
+   If an install fails partway, capture the installer log, then return to Download Mode and restore the verified matching boot/system pair and recovery as needed. Use the same checked PIT and IDs with the known-good images in their verified flash format. Limit image writes to the verified recovery, boot and system partitions.
+
+## 7. Capture evidence and advance in order
+
+Save the build record with the phone's test iteration, boot/recovery/system SHA-256, device state, and time of failure. Capture the earliest failure before rebooting. Run `lsusb` and `adb devices -l` on the host, including when the screen is dark. An `unauthorized` device has enumerated; Android needs a trusted RSA key or confirmation in the framework dialogue. CM13 adbd checks `/data/misc/adb/adb_keys` and `/adb_keys`. For a dedicated pre-display diagnostic build, a userdebug-only `PRODUCT_COPY_FILES` entry to `root/adb_keys` can provision the lab host's **public** key. Verify the built ramdisk and that an unrelated host is still unauthorized. Recovery `setup_adbd()` tries to import saved keys from `/data`, which may be unreadable before migration. Leave `ro.adb.secure=1` for normal and recovery tests.
+
+After authorization, collect logs (use authorized root on userdebug or trusted recovery if required for kernel logs):
+
+```bash
+adb devices -l > "$RECORD/adb-devices.txt"
+adb logcat -b all -d -v threadtime > "$RECORD/logcat.txt"
+adb shell dmesg > "$RECORD/dmesg.txt"
+adb shell getprop > "$RECORD/properties.txt"
+adb shell 'cat /proc/cmdline; uname -a; cat /proc/mounts; cat /proc/cgroups; cat /proc/swaps' \
+    > "$RECORD/kernel-and-mounts.txt"
+```
+
+If Android cannot authorize, gather `/tmp/recovery.log` in recovery and `/cache/recovery/{last_log,last_kmsg}` if available after the test. Try `/proc/last_kmsg` on the next recovery entry, before another reboot. `CONFIG_ANDROID_RAM_CONSOLE=y` alone does not prove persistent RAM is wired on Kyle; pstore is off in `karma_defconfig`. If no persistent log is present, record the last visible stage and USB timeline and use a known board console only if one has already been verified. Missing logs do not distinguish a kernel panic from userspace failure.
+
+| Gate | Evidence to collect before moving on |
+| --- | --- |
+| **Boot** | Header and early kernel log; mount `/system` and data; `cat /sys/fs/selinux/policyvers`, `getenforce`, and init/kernel policy-load evidence in both ramdisks. `policyvers=30` alone is the kernel maximum. Inspect tmpfs `/dev` labels, cpuset membership, `/dev/memcg`, zram in `/proc/swaps`, lmkd, servicemanager and `service list`. Check Zygote mount namespace creation and initial emulated storage. Verify `1360000` in the CPU frequency table and preserve the Melfas path. |
+| **Display** | First test recovery fbdev. For the graphics candidate, inspect `logcat` for EGL, `SurfaceFlinger` and `BootAnimation`, and `adb shell dumpsys SurfaceFlinger`. Require repeated visible frames with correct color/stride, EGL window and pbuffer contexts, native-buffer image binding and blank/wake. Record actual acquire/release/retire fds, post returns and DMA completion when buffers are reused. In the no-HWC trial, `-1` is valid only with established synchronous completion or independent framebuffer storage. A screenshot alone cannot verify physical panel updates. |
+| **Touch** | Identify `sec_touchscreen` with `adb shell getevent -lp`, then capture events with `getevent -lt /dev/input/eventN` using the observed node. Confirm axes and multitouch in the UI, power/volume keys, and input across repeated blank/wake and suspend/resume. |
+| **Authenticated USB ADB** | Check `ro.adb.secure`, `persist.sys.usb.config`, `sys.usb.config`/`sys.usb.state`, `sys.usb.configfs=0`, `init.svc.adbd`, `/sys/class/android_usb/android0/{enable,functions}` and `/dev/android_adb`. Verify an untrusted key is rejected, the approved host reaches `device`, and reconnect works. |
+| **Launcher** | Check `sys.boot_completed`; run `adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME`. Require a responsive launcher and an SDK 23 HWUI app; save CPU, PSS, frame behavior and LMK evidence on the 512 MB device. For legacy EGL, repeat the app load with Zygote EGL preload disabled as a diagnostic. |
+| **Wi-Fi** | Rebuild/load the matching module pair as above. Verify SDIO probe, firmware, station scan and association before AP mode. |
+| **RIL** | Match CM13 PIE `rild` and vendor bridge dependencies and verify Samsung parcel handling and SMD transport before enabling. |
+| **Audio** | Verify the software audio stub first, then test hardware routing and plain PCM on a separate change. |
+| **Camera** | Verify HAL and private libraries/allocator ABI in isolation, then exercise preview and capture. |
+| **Sensors** | Check event devices, the sensor HAL and calibration in a separate test. |
+
+## 8. First failure and rollback
+
+Keep the first failing log beside the last working artifact set. Change one logical group per test with a new documented build record. Use a separate diagnostic checkout/output and build a matching boot/recovery pair when changing the kernel. For kernel reverts run the protected-hash script after each revert commit. Use the original patch names and tree IDs in section 2 if server commits differ. The v27–v30 patches build on each other; use a series prefix with a compatible test policy to isolate a version.
+
+| First failure | Inspect first (file and commit) | Isolate or roll back |
+| --- | --- | --- |
+| Lunch/product not found; offline extraction failure | `device/samsung/kylessopen/{AndroidProducts.mk,cm.mk,vendorsetup.sh}` (`11025c7`); `{device.mk,proprietary-files.txt,extract-files.sh,setup-makefiles.sh}` (`b3ad2c0`) | Re-stage the exact product and regenerate the two-file vendor include. Reproduce with the pinned CM13 manifest and clean output. |
+| Kernel won't build, wrong header or reset before init | `device/samsung/kylessopen/BoardConfig.mk` (`9f3a9a8`, `11025c7`, `3d0da38`); `vendor/cm/build/tasks/kernel.mk`; `arch/arm/configs/karma_defconfig` (`6037f0eb`/`0006`) | Verify the compiler/O= and first compiler error; compare header to stock. Isolate `0006` with a Stage 3 prefix and only the boot prerequisites needed for that diagnostic. Restore a known-good image pair on the handset. |
+| Policy compile or load stops init in boot/recovery | `external/sepolicy/Android.mk`, `device/samsung/kylessopen/sepolicy/file_contexts` (`3d0da38`), `security/selinux/ss/{policydb.c,avtab.c,services.c}` (`0001`–`0004`, especially `e4b592a7`) | Separate a checkpolicy error, binary format rejection and a run-time AVC. Compare the v30 input/readback to Marshmallow libsepol. An isolated v26 diagnostic needs an audited reduced policy for both ramdisks; dropping command rules can broaden ioctl grants. Keep v30 for normal CM13 images. |
+| Mount/format error or recovery loops | `device/samsung/kylessopen/{ramdisk/fstab.kylessopen,recovery/fstab.kylessopen}` (`11025c7`); `bootable/recovery/{roots.cpp,bootloader.cpp,recovery.cpp}` | Compare measured extents and filesystem type; use stock recovery for restore if necessary. Leave the bootloader message path unmapped until `/misc` is proven. |
+| Binder, cpuset or tmpfs init failure | `drivers/staging/android/binder.c` and `security/selinux/hooks.c` (`a1025b1a`/`0005`); `arch/arm/configs/karma_defconfig` (`6037f0eb`/`0006`) | Verify protocol 7 and the first Binder registration/transfer error; boot a matched diagnostic with `0006` or `0005` isolated in reverse order as appropriate. Preserve the Stage 3 boot prerequisites for comparisons that require normal framework init. |
+| Recovery draws stale frames or panel stays blank | `bootable/recovery/minui/graphics_fbdev.cpp`, `device/samsung/kylessopen/BoardConfig.mk` (`11025c7`), kernel `drivers/video/msm/{msm_fb.c,mdp_dma.c,mdp.c}` (baseline) | Verify pixel format and explicit pan, including `BOARD_RECOVERY_NEEDS_FBIOPAN_DISPLAY` for a recovery-only experiment. Restore the known-good recovery if panel or input fails. |
+| Android EGL, post or HWUI failure | Future Mesa `src/gallium/state_trackers/egl/android/native_android.cpp`, `src/gallium/winsys/sw/android/android_sw_winsys.cpp`, gralloc `framebuffer.cpp`, device `BoardConfig.mk`/`device.mk`; source decision `8f5e60e` | No graphics code landed in Stage 4. For a later trial, record renderer/framebuffer and device-integration commits separately. Roll device selection back to the boot diagnostic baseline and isolate window, image import, sampling or pan using the first failure. |
+| Touch or blank/wake regression | `device/samsung/kylessopen/{ramdisk/ueventd.kylessopen.rc,configs/idc,configs/keylayout}` (`11025c7`); protected Melfas driver (`890f44ee`); `karma_defconfig` (`0006`) | Compare input event stream and config before changing device mappings. Verify all three protected source hashes; restore the previous working input/display artifact. |
+| USB missing or unauthorized | `device/samsung/kylessopen/{device.mk,ramdisk/init.kylessopen.rc}` (`ab3dea0`, `11025c7`); `system/core/rootdir/init.usb.rc`, `system/core/adb/usb_linux_client.cpp`; kernel `drivers/usb/gadget/f_adb.c` (baseline) | Separate gadget enumeration, adbd start and authentication. Verify legacy `/dev/android_adb` and the authorized key with the same host/cable. Restore the previous USB trigger/config if that specific change regressed it. |
+| Module rejects vermagic or CRCs | `vendor/cm/build/tasks/kernel.mk`, `net/wireless/Makefile`, `drivers/net/wireless/ath/ath6kl/Makefile` | Return to the matched `zImage`, `.config` and `Module.symvers`; use a rebuilt pair or keep Wi-Fi deferred. |
+
+**Evidence and platform decision.** Static work verified the Stage 3 patch trees and protected SHA-256 sums and found the Mesa software/native-buffer sources, the CM13 `Fence::NO_FENCE` (`-1`) path, and the MDP command-panel completion wait. The existing HAL/driver paths do not prove that every post retires its buffer, and complete legacy graphics ELF data is missing. Build, policy load, geometry, image fit, flash, UI/touch, authentication and performance are still untested. Stay on 6.0.1 if v30 loads in both ramdisks and an EGL/native-image/presentation path meets the handset gates. Consider a separate CM12.1/5.1.1 tree only after reproducing a Marshmallow-specific blocker with a plausible 5.1.1 remedy: 5.1.1 defaults to policy v26, permits ARM text relocations and carries STLport, but still needs compatible blob layouts, buffer posting and PIE daemons. Neither a legacy ABI guess nor an MDP failure by itself is evidence that switching Android versions would help.
