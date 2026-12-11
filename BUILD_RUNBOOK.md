@@ -1,8 +1,8 @@
 # GT-S7560 (kylessopen) CM13 build and bring-up runbook
 
-**UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. The current tree is a kernel, ramdisk and recovery baseline. It has no usable GLES2 compositor path; a successful build of this baseline would be useful for boot diagnostics but would not establish a launcher boot. [PORTING_NOTES.md](PORTING_NOTES.md#stage-4-graphics-decision) recommends a Mesa softpipe and synchronous fbdev trial. That integration has not been implemented.
+**UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. The launcher design uses CM11 Adreno 200 GLES, Kyle PMEM/ashmem gralloc, real genlock and checked framebuffer posting. The two Yamato firmware files are the current product's only proprietary graphics payload. The [graphics design](PORTING_NOTES.md#stage-4-graphics-decision) and device-local bionic patch are ready for review; the shim, HAL and graphics product selection still need implementation. Mesa softpipe is a separate first-light build for isolating Adreno failures.
 
-Source milestones: Stage 2 `628e288`, Stage 3 `3173d80`, and Stage 4 graphics review `8f5e60e5de8eef2fa4eb890df912427a8e8a0ac4` in the port repo. The separate KarmaKernel `cm13-port` checkout is at `6037f0ebfe6231e2f8508613627ad6c175d89e67`. Record the actual port, kernel and platform commits for each server build; `git log -1 -- BUILD_RUNBOOK.md` in the handoff repo identifies this runbook revision. All commands below are for the build server or the test handset as indicated.
+Source milestones: Stage 2 `628e288`, Stage 3 `3173d80`, initial Stage 4 review `8f5e60e`, [22-ELF ledger](BLOB_ELF_IMPORTS.md) `217de01`, and [SDK-23 bionic patch](device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch) `f9054eb`. The independent KarmaKernel `cm13-port` is at `6037f0ebfe6231e2f8508613627ad6c175d89e67`. Record the actual port, kernel and platform commits for each server build. Commands below are for the server or handset as indicated.
 
 ## 1. Build host and source placement
 
@@ -39,7 +39,7 @@ The original baseline is `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d`, with tree `
 | `0005` Binder LSM | `a1025b1a` | `3abe328ae4e2edcc51a19d18b3f6a8d767162d57` |
 | `0006` CM13 defconfig | `6037f0eb` | `69f765c9cafc62df3898a6e07274ae10db059b70` |
 
-From the kernel root, run `sh /tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh ../../../PORTING_NOTES.md` if the Stage 3 helper was provisioned. If it is missing, recreate it outside the source tree from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved). Use it before replay, immediately after **every** kernel commit, and before building. Stop on any mismatch. The three checks that passed during the static review are:
+From the kernel root, run `sh /tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh ../../../PORTING_NOTES.md`. If it is missing, recreate it at that path from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved). Use it before replay, immediately after **every** kernel commit, and before building. Stop and report any mismatch to the owner. The three checks that passed during the static review are:
 
 | Kernel path | SHA-256 |
 | --- | --- |
@@ -50,7 +50,7 @@ From the kernel root, run `sh /tmp/opencode/kylessopen-stage3.LVTa8K/check-prote
 ```bash
 CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
 if [ ! -f "$CHECK" ]; then
-    CHECK="$RECORD/check-protected.sh"
+    mkdir -p "$(dirname "$CHECK")" || exit 1
     cat > "$CHECK" <<'SH'
 #!/bin/sh
 set -eu
@@ -316,15 +316,46 @@ If Android cannot authorize, gather `/tmp/recovery.log` in recovery and `/cache/
 | Gate | Evidence to collect before moving on |
 | --- | --- |
 | **Boot** | Header and early kernel log; mount `/system` and data; `cat /sys/fs/selinux/policyvers`, `getenforce`, and init/kernel policy-load evidence in both ramdisks. `policyvers=30` alone is the kernel maximum. Inspect tmpfs `/dev` labels, cpuset membership, `/dev/memcg`, zram in `/proc/swaps`, lmkd, servicemanager and `service list`. Check Zygote mount namespace creation and initial emulated storage. Verify `1360000` in the CPU frequency table and preserve the Melfas path. |
-| **Display** | First test recovery fbdev. For the graphics candidate, inspect `logcat` for EGL, `SurfaceFlinger` and `BootAnimation`, and `adb shell dumpsys SurfaceFlinger`. Require repeated visible frames with correct color/stride, EGL window and pbuffer contexts, native-buffer image binding and blank/wake. Record actual acquire/release/retire fds, post returns and DMA completion when buffers are reused. In the no-HWC trial, `-1` is valid only with established synchronous completion or independent framebuffer storage. A screenshot alone cannot verify physical panel updates. |
+| **Display** | First test recovery fbdev. Then test Adreno in SurfaceFlinger, bootanimation and a cold SDK-23 HWUI process. Require repeated physical frames with correct color/stride, EGL window and pbuffer contexts, shader compile, native-buffer sampling and blank/wake. Record acquire/release/retire fds, KGSL retired timestamps, post results and MDP DMA completion. See the [graphics proof records](#graphics-proof-records). |
 | **Touch** | Identify `sec_touchscreen` with `adb shell getevent -lp`, then capture events with `getevent -lt /dev/input/eventN` using the observed node. Confirm axes and multitouch in the UI, power/volume keys, and input across repeated blank/wake and suspend/resume. |
 | **Authenticated USB ADB** | Check `ro.adb.secure`, `persist.sys.usb.config`, `sys.usb.config`/`sys.usb.state`, `sys.usb.configfs=0`, `init.svc.adbd`, `/sys/class/android_usb/android0/{enable,functions}` and `/dev/android_adb`. Verify an untrusted key is rejected, the approved host reaches `device`, and reconnect works. |
-| **Launcher** | Check `sys.boot_completed`; run `adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME`. Require a responsive launcher and an SDK 23 HWUI app; save CPU, PSS, frame behavior and LMK evidence on the 512 MB device. For legacy EGL, repeat the app load with Zygote EGL preload disabled as a diagnostic. |
 | **Wi-Fi** | Rebuild/load the matching module pair as above. Verify SDIO probe, firmware, station scan and association before AP mode. |
 | **RIL** | Match CM13 PIE `rild` and vendor bridge dependencies and verify Samsung parcel handling and SMD transport before enabling. |
 | **Audio** | Verify the software audio stub first, then test hardware routing and plain PCM on a separate change. |
 | **Camera** | Verify HAL and private libraries/allocator ABI in isolation, then exercise preview and capture. |
 | **Sensors** | Check event devices, the sensor HAL and calibration in a separate test. |
+
+The first milestone ends after **boot → display → touch → authenticated USB ADB**, with a responsive hardware-rendered launcher. Continue in order: **Wi-Fi → RIL → audio → camera → sensors**. ADB may be used for evidence whenever an authorized connection is available.
+
+### Graphics proof records
+
+1. **Server: prove the ARM image and private ABIs.** Start from matching offline inputs: save each ELF's path, SHA-256, `readelf -hW -lW -dW --dyn-syms -VW -rW` and `nm -D --defined-only` output. Compare with the [dependency table](PORTING_NOTES.md#legacy-graphics-elf-dependency-map) and resolve strong imports, versions, weak references and every needed SONAME against the **final** target image. Include the recursive dependencies of the built gralloc, genlock, STLport and shim. In particular, record the real three ARM STLport exports used by the compiler, and verify `eglGetCurrentThreadState` resolves in the matched EGL. Use the ARM objdump on `eglsubAndroid.so`; retain calls and subsequent accesses, not just disassembly of exported entry points. Prove the legacy `DisplayInfo` and constructor storage, and check both components' handle layouts against real instructions or matching ABI definitions. Stop before executing a guessed shim.
+
+   On the dedicated server bionic checkout, first verify the original inputs and patch applicability:
+
+   ```bash
+   PATCH="$HANDOFF/device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch"
+   (
+       set -eu
+       cd "$TOP/bionic"
+       sha256sum --check --strict <<'SUMS'
+   7cd51f99fbd97e88a361caacf620c5a65b1923c59959707c4d9d12a339514c87  linker/Android.mk
+   e42b3a7ace685c6a6adff7f08293d3d84541791b7bc7da8262ca6ac687e67adb  linker/linker.cpp
+   88b1b80ba12037b097cd4a6a53a965d089e358ae4fba66e96c443535ee2ad586  linker/linker.h
+   SUMS
+       git apply --check "$PATCH"
+   ) || exit 1
+   ```
+
+   Once the hardware image is wired, apply with `git -C "$TOP/bionic" apply --index "$PATCH"` on the clean trial branch; commit it separately there. Verify `TARGET_DEVICE=kylessopen`, `KYLESSOPEN_GRAPHICS=adreno200` and the ARM linker flag in the compile log. Inspect the read-only installed files, owners, modes and hashes; check there is one EGL driver family across `/system/lib/egl` and `/vendor/lib/egl`. Verify both ramdisks contain v30 policy. For the separate `KYLESSOPEN_GRAPHICS=softpipe` image use `BOARD_GPU_DRIVERS := swrast`, a fresh output and only the combined Mesa driver; the Adreno exception must be absent. A selector alone does not build either renderer in the present baseline.
+
+2. **Handset: prove a fresh enforcing load.** Confirm both boot and recovery actually load v30 policy. For the enforcing diagnostic omit the normal userdebug `androidboot.selinux=permissive` request and set `ro.zygote.disable_gl_preload=true` before Zygote starts. Record `getenforce`, `/sys/fs/selinux/checkreqprot`, file labels (`ls -lZ`), process contexts (`ps -Z`), linker errors, AVCs and ELF segment protections. Obtain maps for Zygote, SF, bootanimation while running, and a cold app with a verified `targetSdkVersion=23`; show the app loaded the expected files after target selection. Record `EGL_VENDOR`, `GL_RENDERER`, EGL/GL versions, configs and extensions. Create window and pbuffer surfaces, compile/link and draw ES2 in HWUI. Send a padded RGB buffer between SF and an `untrusted_app`; record which allocator supplied it, Binder fd transfer, genlock attach, KGSL mapping and sampled pixels. This exercises the [PMEM policy constraint](PORTING_NOTES.md#pmemgralloc-and-the-native-buffer-abi) that a privileged display client can miss. Repeat on a normal preload boot.
+
+   Check the SDK-23 exception on fresh loads with a known installed driver opened by path and by fd at zero. Ordinary app-owned textrel DSOs, an unrelated fd under a listed name, a nonzero offset or absent reliable file identity must receive no exception. Preserve the ≤22/platform-default behavior. If protection restoration fails under enforcing, save the `mprotect` error and AVC. An ES1 bootanimation or an inherited mapping does not pass the fresh HWUI test.
+
+3. **Handset: prove retirement and measure the launcher.** Alternate identifiable frames at full speed over many slot reuses. Correlate buffer ID/generation/slot, source/destination offsets and strides, acquire/release/retire fds, genlock and cache results, KGSL submitted/retired timestamps, pan submit, matching `MDP_DMA_P_DONE` and next write. Confirm the physical panel (including same-offset posts), then repeat through blank/wake, rotation, interrupted waits and producer disconnect. The capture must show no write into a page still read by the GPU, DMA or software refresher, including after a failed post. A zero ioctl return, `-1` fd or screenshot is insufficient. An unproven in-flight buffer stays owned; stop the trial on corruption, premature reuse or a stuck first-splash unblank.
+
+   After touch and authenticated ADB pass, check `getprop sys.boot_completed` and start HOME with `adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME`. On a repeatable home-scroll/app-open sequence record `dumpsys gfxinfo <launcher-package> framestats`, `dumpsys SurfaceFlinger --latency <layer>` where supported, CPU time, `dumpsys meminfo`, `/proc/meminfo`, zram use and LMK events. Use the observed launcher package/layer and display period; compare frame-time distribution, missed periods, stalls and available memory with the same baseline workload. Record the private dirty cost of textrels and PMEM/framebuffer footprint before adding pico GApps. A software first-light run is a diagnostic comparison, not the smooth-launcher acceptance result.
 
 ## 8. First failure and rollback
 
@@ -338,9 +369,10 @@ Keep the first failing log beside the last working artifact set. Change one logi
 | Mount/format error or recovery loops | `device/samsung/kylessopen/{ramdisk/fstab.kylessopen,recovery/fstab.kylessopen}` (`11025c7`); `bootable/recovery/{roots.cpp,bootloader.cpp,recovery.cpp}` | Compare measured extents and filesystem type; use stock recovery for restore if necessary. Leave the bootloader message path unmapped until `/misc` is proven. |
 | Binder, cpuset or tmpfs init failure | `drivers/staging/android/binder.c` and `security/selinux/hooks.c` (`a1025b1a`/`0005`); `arch/arm/configs/karma_defconfig` (`6037f0eb`/`0006`) | Verify protocol 7 and the first Binder registration/transfer error; boot a matched diagnostic with `0006` or `0005` isolated in reverse order as appropriate. Preserve the Stage 3 boot prerequisites for comparisons that require normal framework init. |
 | Recovery draws stale frames or panel stays blank | `bootable/recovery/minui/graphics_fbdev.cpp`, `device/samsung/kylessopen/BoardConfig.mk` (`11025c7`), kernel `drivers/video/msm/{msm_fb.c,mdp_dma.c,mdp.c}` (baseline) | Verify pixel format and explicit pan, including `BOARD_RECOVERY_NEEDS_FBIOPAN_DISPLAY` for a recovery-only experiment. Restore the known-good recovery if panel or input fails. |
-| Android EGL, post or HWUI failure | Future Mesa `src/gallium/state_trackers/egl/android/native_android.cpp`, `src/gallium/winsys/sw/android/android_sw_winsys.cpp`, gralloc `framebuffer.cpp`, device `BoardConfig.mk`/`device.mk`; source decision `8f5e60e` | No graphics code landed in Stage 4. For a later trial, record renderer/framebuffer and device-integration commits separately. Roll device selection back to the boot diagnostic baseline and isolate window, image import, sampling or pan using the first failure. |
+| Android EGL fails to load or SF hangs during init | ARM bionic patch `f9054eb`; [ELF ledger](BLOB_ELF_IMPORTS.md); `frameworks/native/{opengl/libs/EGL/Loader.cpp,libs/gui/SurfaceComposerClient.cpp}`; device shim | Separate missing SONAME/symbol, textrel rejection, `mprotect`/AVC and a display-info call before SF is ready. Save maps and the first loader error or blocked thread. Check the compiler at first shader use. Compare the separate softpipe image with the same panel path. |
+| Images corrupted, pan stalls or HWUI misses frames | `hardware/qcom/display-legacy/libgralloc/{gralloc_priv.h,gpu.cpp,mapper.cpp,framebuffer.cpp}`, `libgenlock/genlock.cpp`, `FramebufferSurface.cpp`, `HWComposer.cpp`; kernel `drivers/gpu/msm/kgsl.c` and `drivers/video/msm/{msm_fb.c,mdp_dma.c,mdp.c}` | Trace one slot and its actual backing page through import, final GPU access, copy, pan, IRQ and next reuse. Stop on wait/post error with uncertain ownership. Isolate allocator/post and device-selection commits separately. Both renderers need safe MDP retirement. |
 | Touch or blank/wake regression | `device/samsung/kylessopen/{ramdisk/ueventd.kylessopen.rc,configs/idc,configs/keylayout}` (`11025c7`); protected Melfas driver (`890f44ee`); `karma_defconfig` (`0006`) | Compare input event stream and config before changing device mappings. Verify all three protected source hashes; restore the previous working input/display artifact. |
 | USB missing or unauthorized | `device/samsung/kylessopen/{device.mk,ramdisk/init.kylessopen.rc}` (`ab3dea0`, `11025c7`); `system/core/rootdir/init.usb.rc`, `system/core/adb/usb_linux_client.cpp`; kernel `drivers/usb/gadget/f_adb.c` (baseline) | Separate gadget enumeration, adbd start and authentication. Verify legacy `/dev/android_adb` and the authorized key with the same host/cable. Restore the previous USB trigger/config if that specific change regressed it. |
 | Module rejects vermagic or CRCs | `vendor/cm/build/tasks/kernel.mk`, `net/wireless/Makefile`, `drivers/net/wireless/ath/ath6kl/Makefile` | Return to the matched `zImage`, `.config` and `Module.symvers`; use a rebuilt pair or keep Wi-Fi deferred. |
 
-**Evidence and platform decision.** Static work verified the Stage 3 patch trees and protected SHA-256 sums and found the Mesa software/native-buffer sources, the CM13 `Fence::NO_FENCE` (`-1`) path, and the MDP command-panel completion wait. The existing HAL/driver paths do not prove that every post retires its buffer, and complete legacy graphics ELF data is missing. Build, policy load, geometry, image fit, flash, UI/touch, authentication and performance are still untested. Stay on 6.0.1 if v30 loads in both ramdisks and an EGL/native-image/presentation path meets the handset gates. Consider a separate CM12.1/5.1.1 tree only after reproducing a Marshmallow-specific blocker with a plausible 5.1.1 remedy: 5.1.1 defaults to policy v26, permits ARM text relocations and carries STLport, but still needs compatible blob layouts, buffer posting and PIE daemons. Neither a legacy ABI guess nor an MDP failure by itself is evidence that switching Android versions would help.
+**Decision at Task 2 — UNBUILT / UNVERIFIED.** Stay on 6.0.1 with Adreno first for launcher performance; use softpipe for first light if the private ABI or enforcing load blocks hardware. Static checks cover the 22-ELF ledger, patch applicability, source contracts and protected kernel hashes. Build, image fit, policy load, actual buffer retirement, visible frames, touch/ADB and launcher frame times remain server/handset tests. Keep the existing Binder protocol 7, v30 boot/recovery policy, authenticated legacy ADB, `mediaserver` and `audio.primary.default` in both graphics trials.
