@@ -1,0 +1,7 @@
+# Explicit source:destination paths relative to the dump and product roots.
+# Stage 2 installs the KGSL firmware from the CM11 device tree's prebuilt dump.
+system/etc/firmware/yamato_pfp.fw:system/etc/firmware/yamato_pfp.fw
+system/etc/firmware/yamato_pm4.fw:system/etc/firmware/yamato_pm4.fw
+
+# The Adreno EGL libraries need the Stage 4 ABI work before packaging.
+# The legacy non-PIE binaries and peripheral HALs are not part of this product.

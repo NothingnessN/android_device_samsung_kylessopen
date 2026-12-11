@@ -1,2 +1,5 @@
 # The copied KarmaKernel checkout has its own local Git history.
 /kernel/samsung/kylessopen/
+
+# Local outputs of the device's offline blob extraction.
+/vendor/samsung/kylessopen/

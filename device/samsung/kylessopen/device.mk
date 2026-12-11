@@ -2,6 +2,8 @@
 # Device audio, camera, Wi-Fi and modem HALs/daemons are deferred.
 DEVICE_PACKAGE_OVERLAYS += device/samsung/kylessopen/overlay
 
+$(call inherit-product, vendor/samsung/kylessopen/kylessopen-vendor.mk)
+
 PRODUCT_PACKAGES += \
     LatinIME \
     lights.msm7x27a
