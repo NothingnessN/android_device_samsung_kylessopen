@@ -11,6 +11,9 @@ on init
 on fs
     mount_all /fstab.kylessopen
 
+on post-fs
+    swapon_all /fstab.kylessopen
+
 on post-fs-data
     setprop vold.post_fs_data_done 1
 
