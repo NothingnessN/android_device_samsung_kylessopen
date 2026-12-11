@@ -1,0 +1,20 @@
+on early-init
+    # CM13 declares this service in class main. Keep it out of class_start.
+    stop ril-daemon
+
+on init
+    chown system system /sys/class/leds/lcd-backlight/brightness
+    chmod 0660 /sys/class/leds/lcd-backlight/brightness
+    chown system system /sys/class/leds/button-backlight/brightness
+    chmod 0660 /sys/class/leds/button-backlight/brightness
+
+on fs
+    mount_all /fstab.kylessopen
+
+on post-fs-data
+    setprop vold.post_fs_data_done 1
+
+# Run after CM13 loads /data properties, which can still select CM11's MTP mode.
+# The platform init.usb.rc handles the legacy adb gadget and starts adbd.
+on early-boot && property:ro.debuggable=1
+    setprop persist.sys.usb.config adb

@@ -1,0 +1,5 @@
+# Input, framebuffer, /dev/android_adb and PMEM modes come from CM13 ueventd.rc.
+/dev/genlock              0666  root  root
+/dev/kgsl-3d0             0666  root  root
+/dev/kgsl-2d0             0666  root  root
+/dev/kgsl-2d1             0666  root  root
