@@ -31,6 +31,9 @@ TARGET_NO_RADIOIMAGE := true
 TARGET_KERNEL_SOURCE := kernel/samsung/kylessopen
 TARGET_KERNEL_CONFIG := karma_defconfig
 BOARD_KERNEL_CMDLINE := androidboot.hardware=kylessopen
+ifeq ($(TARGET_BUILD_VARIANT),userdebug)
+BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
+endif
 BOARD_KERNEL_BASE := 0x00200000
 BOARD_KERNEL_PAGESIZE := 4096
 
@@ -45,3 +48,6 @@ TARGET_USERIMAGES_USE_F2FS := true
 
 # Recovery uses the CM13 init and UI with the device's own partition map.
 TARGET_RECOVERY_FSTAB := device/samsung/kylessopen/recovery/fstab.kylessopen
+
+# Retain CM13's v30 policy format. KarmaKernel support is a Stage 3 prerequisite.
+BOARD_SEPOLICY_DIRS += device/samsung/kylessopen/sepolicy
