@@ -2,24 +2,91 @@
 
 **UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. First light uses the stock CM11 Adreno 200 GLES blobs, the device-local textrel exception, a `getDisplayInfo` shim, `libstlport` from source, Kyle PMEM/ashmem gralloc and genlock, no HWC, and SELinux **permissive**; see [Chosen path for first light](PORTING_NOTES.md#chosen-path-for-first-light) and the [reference table](REFERENCE_SOLUTIONS.md). The two Yamato firmware files plus the Adreno ELFs are the graphics payload. The shim, HAL wiring and graphics product selection still need implementation. Mesa softpipe is a diagnostic fallback only.
 
-Source milestones on the current `cm-13.0` branch: Stage 2 `03c6dc0`, Stage 3 `8424cd5`, initial Stage 4 review `c49638d`, [22-ELF ledger](BLOB_ELF_IMPORTS.md) `6746913`, [SDK-23 bionic patch](device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch) `4fd4cba`, reference study `46f4f63`, reference table `b4cc650` and display evidence `ce70648`. The earlier ids `628e288`, `3173d80`, `8f5e60e`, `217de01` and `f9054eb` name the same trees on the `backup-before-author-fix` branch; compare trees, not ids. The independent KarmaKernel `cm13-port` is at `843ead6e` (tree `69f765c9cafc62df3898a6e07274ae10db059b70`, the same tree as the older `6037f0eb`). Record the actual port, kernel and platform commits for each server build. Commands below are for the server or handset as indicated.
+Source milestones on the current `cm-13.0` branch: Stage 2 `03c6dc0`, Stage 3 `8424cd5`, initial Stage 4 review `c49638d`, [22-ELF ledger](BLOB_ELF_IMPORTS.md) `6746913`, [SDK-23 bionic patch](device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch) `4fd4cba`, reference study `46f4f63`, reference table `b4cc650` and display evidence `ce70648`. The earlier ids `628e288`, `3173d80`, `8f5e60e`, `217de01` and `f9054eb` name the same trees on the `backup-before-author-fix` branch; compare trees, not ids. The independent KarmaKernel `cm13-port` is at `843ead6e` (tree `69f765c9cafc62df3898a6e07274ae10db059b70`, the same tree as the older `6037f0eb`). Record the actual port, kernel and platform commits for each build. Commands below run on the host or the handset as indicated; the build itself runs in the container.
 
-## 1. Build host and source placement
+## 1. Build host, disk and source placement
 
-- **Build host (current plan): the owner's PC, not a remote server.** CachyOS, 13th-gen Intel i7, 16 GiB RAM, in a Docker container running Ubuntu 16.04 with OpenJDK 8 and Python 2.7. No sudo on the host. Use a case-sensitive filesystem (an ext4 volume, not the default Docker overlay on a case-insensitive share) and a source path without spaces. Budget about 150 GiB for source, output and artifacts. Build with `JOBS=8`, not 32, and keep 4–8 GiB of swap available: 16 GiB RAM plus Jack plus the kernel and parallel C++ can otherwise trigger the OOM killer.
-- The remaining text uses the word "server"; read it as the Docker build container. The handset is always reached from the host (ADB/Heimdall), never from inside the container, because the container has no USB access.
-- Use OpenJDK 8 and Python 2.7 for the CM13 build (check `java -version`, `javac -version`, `python --version`). `build/core/main.mk` accepts Java 7 or 8. Keep the Python used by CM13's build tools separate from the interpreter required by the server's `repo` launcher. An Ubuntu 16.04-era build userland is a starting point for old host-binary dependencies. Typical package names there: `build-essential`, `git`, `gnupg`, `flex`, `bison`, `gperf`, `curl`, `zip`, `unzip`, `rsync`, `bc`, `cpio`, `file`, `libxml2-utils`, `xsltproc`, `gcc-multilib`, `g++-multilib`, `libc6-dev-i386`, `lib32z1-dev`, `lib32ncurses5-dev`, `libncurses5-dev`, `zlib1g-dev`, `libssl-dev`, `libgl1-mesa-dev`, `libx11-dev`, `liblz4-tool`, `openjdk-8-jdk` and `python2.7`. Record the host versions. If an old executable fails to start, check `file` and `ldd` for its host ABI and missing libraries. For the image and handset steps have `e2fsprogs`, `kmod`, `usbutils`, ADB and a Heimdall release known to work with the handset.
-- Provision the source tree with the [`LineageOS/android` manifest, `cm-13.0`](https://github.com/LineageOS/android/blob/cm-13.0/default.xml). Its GitHub projects use `refs/heads/cm-13.0`; the AOSP remote uses `refs/tags/android-6.0.1_r81`. This includes `external/selinux` and `external/mesa3d`, with `external/sepolicy` on the CM branch. Preserve the manifest's root `Makefile` copy and use its `vendor/cm`, `build`, `bootable/recovery`, `frameworks/*`, and `system/core` projects together. Save a resolved manifest with `repo manifest -r` from the provisioned tree. Record any local patches in each project separately. A CM11 or CM12.1 tree cannot serve as the platform root.
-- **Mobile data is limited to 20 GB.** Do not run the full `default.xml` clone. Initialise with `--depth=1` (no history, no clone bundle, no tags) and remove the projects this device never builds through a local manifest. The removals below are the low-risk set: other devices' trees, all kernel projects (the kernel is supplied separately), non-ARM and non-Linux prebuilts, emulator and CTS trees. Removal only stops `repo` from fetching them; nothing in the CM13 build for `kylessopen` references them. Verify with `repo sync --dry-run` before the real sync.
+**Current plan: the owner's PC.** CachyOS (Arch-based), 13th-gen i7, 16 GiB RAM, 576 GB NVMe, root btrfs with about **62 GiB free**. `repo` runs on the host; Docker only runs the build. The handset is always reached from the host (ADB/Heimdall); the container has no USB.
 
-### 1.1 Local manifest that trims the sync
+### 1.1 Disk reality check
 
-Create `.repo/local_manifests/trim.xml` in the tree root before the first `repo sync`. Every `<remove-project>` must name a project that really exists in `default.xml`; a wrong name aborts the sync, so check with `repo list` after `repo init` and delete any line whose project is absent.
+`/home`, `/` and `/srv` are the same btrfs filesystem (`/dev/nvme0n1p2`, subvolumes), so `/srv/android` competes with everything under `/home`. Check before writing anything:
+
+```bash
+mkdir -p /srv/android
+df -h /srv/android
+df -i /srv/android
+sudo btrfs filesystem usage -h / 2>/dev/null | head -20
+```
+
+Realistic budget for this tree (shallow, trimmed sync; single `out`; no ccache):
+
+| Item | Estimate |
+| --- | ---: |
+| `.repo` (shallow git objects, ~460 projects) | 4–6 GiB |
+| working tree | 7–9 GiB |
+| `out/` (intermediates, Jack, images) | 18–25 GiB |
+| Docker image + apt cache | 1.5–2 GiB |
+| logs, archives, resolved manifest | ~1 GiB |
+| **total** | **32–43 GiB** |
+
+**Verdict: it fits in 62 GiB with roughly 19–30 GiB headroom, and it does not fit if you add ccache, a second `OUT_DIR`, a second product or a full history sync.** Stop and free space if `df -h /srv/android` shows less than **45 GiB** available. Do not use the 57 GB NTFS disk (`sda1`) for source: NTFS loses permissions and case behaviour, and Android's build breaks on it.
+
+`zram0` already provides 15.3 GiB of compressed swap; a swap *file* is optional. If you add one, subtract its size from the budget. To stop btrfs from copy-on-writing the build tree (saves space and fragmentation), run this **before** the tree exists:
+
+```bash
+sudo chattr +C /srv/android
+```
+
+### 1.2 `repo` on the host, Docker for the build only
+
+The current `repo` launcher requires Python 3.6+, Ubuntu 16.04 has 3.5, and modern `repo` intentionally refuses old interpreters. The host has Python 3.14, so run `repo init`/`repo sync` on CachyOS and use the container only for `make`.
+
+```bash
+sudo pacman -S --needed repo git curl rsync
+repo --version   # Launcher ... [repo 2.x]
+```
+
+If `repo` is not packaged, install the launcher per-user instead: `mkdir -p ~/bin && curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo && chmod +x ~/bin/repo` (add `~/bin` to `PATH`).
+
+### 1.3 Build container (no source inside, only toolchain)
+
+`ubuntu:16.04` repositories now live on `old-releases.ubuntu.com`, so the Dockerfile rewrites the sources first. It installs `python` (which is 2.7 on 16.04) as well as `python2.7`, so `python --version` works for the CM13 build tools.
+
+```bash
+mkdir -p ~/docker/cm13
+cat > ~/docker/cm13/Dockerfile <<'EOF'
+FROM ubuntu:16.04
+RUN sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential git gnupg flex bison gperf curl zip unzip rsync bc cpio file \
+      libxml2-utils xsltproc gcc-multilib g++-multilib libc6-dev-i386 \
+      lib32z1-dev lib32ncurses5-dev libncurses5-dev zlib1g-dev libssl-dev \
+      libgl1-mesa-dev libx11-dev liblz4-tool openjdk-8-jdk python python2.7 \
+ && rm -rf /var/lib/apt/lists/*
+ENV LANG=C.UTF-8
+EOF
+docker build -t cm13build:16.04 ~/docker/cm13
+```
+
+Run it **as your own UID** so files under `/srv/android` remain yours:
+
+```bash
+docker run --rm -it -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v /srv/android:/srv/android -w /srv/android/cm13 cm13build:16.04 bash
+```
+
+Inside the container verify the toolchain once: `java -version` (1.8), `python --version` (2.7), `gcc --version`.
+
+### 1.4 Trim manifest (audited against the build system)
+
+Every line below was checked against the `cm-13.0` `default.xml` (493 projects) and the CM13 `build` makefiles. **Kept on purpose:** `prebuilts/clang/linux-x86/host/3.6` (`build/core/clang/config.mk` sets `LLVM_PREBUILTS_PATH := prebuilts/clang/$(BUILD_OS)-x86/host/$(LLVM_PREBUILTS_VERSION)/bin`, `BUILD_OS=linux`), `prebuilts/gcc/linux-x86/arm/arm-eabi-4.8` (our `KERNEL_TOOLCHAIN`), `prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9` (`TARGET_linux-arm.mk`), `prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.15-4.8` (`HOST_linux-x86_64.mk`), `prebuilts/sdk` (contains `tools/jack-admin` and the SDK jars), `prebuilts/misc`, `prebuilts/devtools`, `development` and `sdk` (referenced from `build/core/main.mk` / `envsetup.sh`; kept because their absence is not worth the risk), `external/mesa3d` and `external/selinux`. **Removed only where a makefile proves Linux/ARM never uses it.**
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest>
-  <!-- Emulator-only boards; this device builds from device/samsung/kylessopen. -->
+  <!-- Product trees for the emulator and other boards; none is included by cm_kylessopen. -->
   <remove-project name="device/generic/mini-emulator-arm64" />
   <remove-project name="device/generic/mini-emulator-armv7-a-neon" />
   <remove-project name="device/generic/mini-emulator-mips" />
@@ -32,133 +99,107 @@ Create `.repo/local_manifests/trim.xml` in the tree root before the first `repo 
   <remove-project name="LineageOS/android_device_generic_goldfish" />
   <remove-project name="LineageOS/android_device_generic_mips" />
   <remove-project name="LineageOS/android_device_google_atv" />
-  <!-- Compilers for hosts and targets this 32-bit ARM build never uses. -->
+  <!-- Non-Linux host prebuilts; HOST_OS=linux and BUILD_OS=linux here. -->
   <remove-project name="platform/prebuilts/gcc/darwin-x86/aarch64/aarch64-linux-android-4.9" />
   <remove-project name="platform/prebuilts/gcc/darwin-x86/arm/arm-eabi-4.8" />
   <remove-project name="platform/prebuilts/gcc/darwin-x86/arm/arm-linux-androideabi-4.9" />
   <remove-project name="platform/prebuilts/gcc/darwin-x86/host/i686-apple-darwin-4.2.1" />
   <remove-project name="platform/prebuilts/gcc/darwin-x86/mips/mips64el-linux-android-4.9" />
   <remove-project name="platform/prebuilts/gcc/darwin-x86/x86/x86_64-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/clang/darwin-x86/host/3.6" />
+  <remove-project name="platform/prebuilts/python/darwin-x86/2.7.5" />
+  <!-- Target compilers for arches this build never targets (TARGET_ARCH=arm only). -->
   <remove-project name="platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9" />
   <remove-project name="platform/prebuilts/gcc/linux-x86/mips/mips64el-linux-android-4.9" />
   <remove-project name="platform/prebuilts/gcc/linux-x86/x86/x86_64-linux-android-4.9" />
   <remove-project name="platform/prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8" />
-  <remove-project name="platform/prebuilts/clang/darwin-x86/host/3.6" />
-  <remove-project name="platform/prebuilts/python/darwin-x86/2.7.5" />
-  <!-- Host IDE/emulator/CTS payloads. -->
+  <!-- Emulator payloads and the device CTS suite. -->
   <remove-project name="platform/prebuilts/android-emulator" />
   <remove-project name="platform/prebuilts/qemu-kernel" />
-  <remove-project name="platform/prebuilts/eclipse" />
-  <remove-project name="platform/prebuilts/eclipse-build-deps" />
   <remove-project name="platform/cts" />
-  <remove-project name="platform/sdk" />
-  <remove-project name="LineageOS/android_development" />
 </manifest>
 ```
 
-Notes and cautions:
+The XML above makes no claim about saving a specific amount: expect the shallow sync to be roughly **8–11 GiB**, but treat that as an estimate.
 
-- The names above were checked against the actual `cm-13.0` `default.xml` (493 projects) on 2026-12-12. Note the two prefixes: AOSP-remote projects use `platform/...`, LineageOS-remote projects use `LineageOS/...`. A `<remove-project>` with the wrong prefix aborts the sync, so re-check with `repo list` if the manifest is ever re-pinned.
-- **Keep** `platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8` (the kernel compiler `$KERNEL_TOOLCHAIN`), `platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9` (userspace), `platform/prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.15-4.8` (host binaries), `platform/prebuilts/sdk` (contains `tools/jack-admin` and the SDK jars) and `platform/prebuilts/misc`.
-- **Keep** `external/mesa3d` and `external/selinux` — softpipe is the diagnostic fallback and `external/selinux` is used by policy tools.
-- This device has no per-device kernel project in the CM manifest (kernels are pulled by `roomservice` only for devices that ask), so there is nothing to remove there; the KarmaKernel is placed manually in section 2.
-- Removing the emulator boards, alternate compilers, `development`, `sdk` and `cts` plus `--depth=1` is expected to bring the tree to roughly 8–12 GiB instead of 20+ GiB. Treat that as an estimate.
-- If a later step genuinely needs a removed project, delete its line and run `repo sync <path>` for just that project.
+The stock Adreno build later needs `libstlport`. Add this project now so one sync gets it; it is small:
 
-
-
-### 1.2 Copy-paste provisioning on the PC
-
-Run these on the CachyOS host. They create a persistent Ubuntu 16.04 container with a bind-mounted source volume, add swap, init the trimmed CM13 tree and sync it. Nothing here needs sudo.
-
-```bash
-# 1. Swap on the host (8 GiB file, active until reboot) - check free space first.
-test -e /swapfile8g || sudo fallocate -l 8G /swapfile8g
-sudo chmod 600 /swapfile8g
-sudo mkswap /swapfile8g
-sudo swapon /swapfile8g || true
-free -h
-
-# 2. Source volume on a case-sensitive ext4 filesystem.
-sudo mkdir -p /srv/android
-sudo chown "$USER":"$USER" /srv/android
-
-# 3. Ubuntu 16.04 build container. Keep it named so later commands can reuse it.
-docker run -dit --name cm13build \
-  -v /srv/android:/srv/android \
-  -v "$HOME/kylessopen-cm13":/srv/handoff/kylessopen-cm13:ro \
-  -w /srv/android ubuntu:16.04 bash
-
-# 4. Toolchain packages inside the container (one time; Ubuntu 16.04 archives).
-docker exec -it cm13build bash -lc '
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update &&
-  apt-get install -y build-essential git gnupg flex bison gperf curl zip unzip \
-    rsync bc cpio file libxml2-utils xsltproc gcc-multilib g++-multilib \
-    libc6-dev-i386 lib32z1-dev lib32ncurses5-dev libncurses5-dev zlib1g-dev \
-    libssl-dev libgl1-mesa-dev libx11-dev liblz4-tool openjdk-8-jdk python2.7 \
-    python-is-python2 || true'
+```xml
+<project path="external/stlport" name="SlimRoms/android_external_stlport" revision="mm6.0" />
 ```
 
-`python-is-python2` does not exist in 16.04; if it fails, ignore it and use `python2.7` explicitly. Confirm `java -version` reports 1.8 and `python --version` reports 2.7.*.
+The default remote is `github` with `fetch=".."`, which resolves `name` to `https://github.com/<name>`; `SlimRoms/android_external_stlport` therefore resolves correctly without adding a remote.
+
+### 1.5 Final ordered command list
+
+`[data]` marks commands that consume the 20 GB plan. The sync is resumable: rerun the same command after a stop, disconnect or power loss; do not add `--force-sync`.
 
 ```bash
-# 5. repo launcher inside the container, then init with no history.
-docker exec -it cm13build bash -lc '
-  mkdir -p /srv/android/bin &&
-  curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /srv/android/bin/repo &&
-  chmod a+x /srv/android/bin/repo &&
-  export PATH=/srv/android/bin:$PATH &&
-  mkdir -p /srv/android/cm13 && cd /srv/android/cm13 &&
-  repo init -u https://github.com/LineageOS/android -b cm-13.0 \
-    --depth=1 --no-clone-bundle --no-tags'
+# 1 [no data] Disk check. Proceed only if >= 45 GiB available.
+mkdir -p /srv/android && df -h /srv/android && df -i /srv/android
+sudo chattr +C /srv/android
 
-# 6. Create the local-manifest directory, then paste the section 1.1 XML into it.
-docker exec -it cm13build bash -lc '
-  mkdir -p /srv/android/cm13/.repo/local_manifests &&
-  echo "Now write /srv/android/cm13/.repo/local_manifests/trim.xml from section 1.1"'
+# 2 [data ~0.6-1 GB] Build the toolchain image (or start this in parallel with 3-5).
+docker build -t cm13build:16.04 ~/docker/cm13
 
-# Optional: confirm every removed name exists in this manifest revision.
-docker exec -it cm13build bash -lc '
-  export PATH=/srv/android/bin:$PATH &&
-  cd /srv/android/cm13 &&
-  repo list > /tmp/projects.txt &&
-  grep -o "name=\"[^\"]*\"" .repo/local_manifests/trim.xml | cut -d\" -f2 |
-    while read -r p; do grep -qx "$p" /tmp/projects.txt || echo "NOT IN MANIFEST: $p"; done'
+# 3 [no data] Install repo on the host if missing.
+sudo pacman -S --needed repo git curl rsync
 
-# 7. Add each <remove-project> line from section 1.1, then dry-run, then sync.
-docker exec -it cm13build bash -lc '
-  export PATH=/srv/android/bin:$PATH &&
-  cd /srv/android/cm13 &&
-  repo sync --dry-run -j4'
+# 4 [data ~10-30 MB] Fetch only the manifest, no project history.
+mkdir -p /srv/android/cm13 && cd /srv/android/cm13
+repo init -u https://github.com/LineageOS/android -b cm-13.0 \
+  --depth=1 --no-clone-bundle --no-tags
 
-docker exec -it cm13build bash -lc '
-  export PATH=/srv/android/bin:$PATH &&
-  cd /srv/android/cm13 &&
-  repo sync -c -j4 --no-tags --no-clone-bundle 2>&1 | tee /srv/android/sync.log'
+# 5 [no data] Write .repo/local_manifests/trim.xml (section 1.4 + the stlport project).
+mkdir -p .repo/local_manifests
+$EDITOR .repo/local_manifests/trim.xml
+
+# 6 [no data] Validate names and count without fetching projects.
+repo manifest -o /tmp/resolved.xml && grep -c '<project ' /tmp/resolved.xml
+
+# 7 [data ~8-11 GiB, resumable] Sync. Rerun if interrupted.
+repo sync -c -j4 --no-tags --no-clone-bundle 2>&1 | tee /srv/android/sync.log
+
+# 8 [no data] Verify the pieces the build actually needs.
+test -x prebuilts/clang/linux-x86/host/3.6/bin/clang
+test -x prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin/arm-eabi-gcc
+test -x prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.15-4.8/bin/x86_64-linux-g++
+test -f external/stlport/Android.mk
+test -f build/core/main.mk
+echo SOURCE_OK
+
+# 9 [no data] Build (section 3) inside the container from step 1.3.
 ```
 
-If `repo sync --dry-run` is unsupported by that `repo` version, run `repo sync -n -j4` or simply remove one `<remove-project>` at a time and let the sync fail fast on a bad name. `-j4` limits simultaneous SSH/HTTPS fetches to stay inside the data plan and the container's memory.
+`repo manifest -o` parses the local manifest locally and fails immediately on a wrong `<remove-project>` name, so step 6 is the typo gate; it does not download projects. `repo sync` itself also aborts before fetching if the manifest is invalid.
 
-Use separate directories for the port handoff, the full CM13 tree and a build record. Inside the container:
+### 1.6 Place the port, kernel and dump
+
+All of this runs on the host; the container sees it through the `/srv/android` mount.
 
 ```bash
 TOP=/srv/android/cm13
-HANDOFF=/srv/handoff/kylessopen-cm13
-DUMP=/srv/offline/kylessopen-dump
-RECORD=/srv/build-records/kylessopen/first-trial
+HANDOFF="$HOME/kylessopen-cm13"
+DUMP="$HOME/kylessopen-s7560"          # existing offline dump with system/ at its root
+RECORD=/srv/android/build-records/first-trial
 KERNEL_SRC="$TOP/kernel/samsung/kylessopen"
-mkdir -p "$RECORD"
-cd "$TOP"
-repo manifest -r > "$RECORD/manifest.xml"
-git -C "$HANDOFF" rev-parse HEAD > "$RECORD/port-commit.txt"
+CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
+mkdir -p "$RECORD" "$TOP/kernel/samsung"
+
+# Device tree, notes and exported kernel patches from the handoff.
+rsync -a --delete "$HANDOFF/device/samsung/kylessopen/" "$TOP/device/samsung/kylessopen/"
+rsync -a "$HANDOFF"/{PORTING_NOTES.md,KERNEL_PATCHES.md,BUILD_RUNBOOK.md,REFERENCE_SOLUTIONS.md,eglsub-disasm.txt,blob-elf-*.txt,kernel-patches} "$TOP/"
+
+# KarmaKernel with its own .git, so the release suffix and tree checks work.
+test -d "$TOP/$KERNEL_SRC" || cp -a "$HANDOFF/kernel/samsung/kylessopen" "$KERNEL_SRC"
+git -C "$KERNEL_SRC" rev-parse 'HEAD^{tree}'
 ```
 
-Place the handoff's `device/samsung/kylessopen/` in the same path under `$TOP`, and its `kernel-patches/`, `PORTING_NOTES.md` and `KERNEL_PATCHES.md` at `$TOP`. Use a fresh device directory or compare an existing one to the exact handoff revision before using it. Place the independent KarmaKernel checkout, with its `.git` directory and tags, at `$KERNEL_SRC`. A normal checkout of the Stage 3 tip is preferred; a bare source snapshot loses the release suffix inputs. The port repo deliberately omits this checkout and the generated `vendor/samsung/kylessopen/` from its history. No roomservice project substitutions are required.
+`$CHECK` was a `/tmp` path and may be gone after a reboot. Recreate it from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved) as shown in section 2 before building. The device tree and kernel are re-copied from the handoff every time a new commit lands, so the tree never drifts from what is documented here.
 
 ## 2. Kernel provenance and Stage 3 replay
 
-The original baseline is `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d`, with tree `60e73b9367df5feb1c8e55e3f5a0cda2a875b34a`. The exported patches are ordered as follows. Matching tree IDs verify the code even if `git am` assigns different commit IDs on the server.
+The original baseline is `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d`, with tree `60e73b9367df5feb1c8e55e3f5a0cda2a875b34a`. The exported patches are ordered as follows. Matching tree IDs verify the code even if `git am` assigns different commit IDs here.
 
 | Patch | Original commit | Expected tree |
 | --- | --- | --- |
@@ -466,7 +507,7 @@ The first milestone ends after **boot → display → touch → authenticated US
 
 1. **Server: prove the ARM image and private ABIs.** Start from matching offline inputs: save each ELF's path, SHA-256, `readelf -hW -lW -dW --dyn-syms -VW -rW` and `nm -D --defined-only` output. Compare with the [dependency table](PORTING_NOTES.md#legacy-graphics-elf-dependency-map) and resolve strong imports, versions, weak references and every needed SONAME against the **final** target image. Include the recursive dependencies of the built gralloc, genlock, STLport and shim. In particular, record the real three ARM STLport exports used by the compiler, and verify `eglGetCurrentThreadState` resolves in the matched EGL. Use the ARM objdump on `eglsubAndroid.so`; retain calls and subsequent accesses, not just disassembly of exported entry points. Prove the legacy `DisplayInfo` and constructor storage, and check both components' handle layouts against real instructions or matching ABI definitions. Stop before executing a guessed shim.
 
-   On the dedicated server bionic checkout, first verify the original inputs and patch applicability:
+   On the host bionic checkout, first verify the original inputs and patch applicability:
 
    ```bash
    PATCH="$HANDOFF/device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch"
