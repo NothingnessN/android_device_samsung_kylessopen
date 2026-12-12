@@ -49,5 +49,14 @@ TARGET_USERIMAGES_USE_F2FS := true
 # Recovery uses the CM13 init and UI with the device's own partition map.
 TARGET_RECOVERY_FSTAB := device/samsung/kylessopen/recovery/fstab.kylessopen
 
+# Graphics (UNBUILT / UNVERIFIED). This kernel has CONFIG_ION unset, PMEM and
+# genlock, so the legacy PMEM/ashmem allocator is selected when TARGET_USES_ION
+# is not true. Keep it explicitly false so an inherited value cannot switch the
+# display stack to ION. CM13's EGL loader does not read egl.cfg: it picks
+# libEGL_*.so from /system/lib/egl, so no BOARD_EGL_CFG is installed. The Adreno
+# blobs, gralloc.msm7x27a, libmemalloc and libgenlock are added in a later
+# graphics stage; only the DisplayInfo shim is wired now.
+TARGET_USES_ION := false
+
 # Retain CM13's v30 policy format. KarmaKernel support is a Stage 3 prerequisite.
 BOARD_SEPOLICY_DIRS += device/samsung/kylessopen/sepolicy

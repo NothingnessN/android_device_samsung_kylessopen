@@ -7,6 +7,7 @@ $(call inherit-product, frameworks/native/build/phone-hdpi-512-dalvik-heap.mk)
 
 PRODUCT_PACKAGES += \
     LatinIME \
+    libdisplayinfoshim \
     lights.msm7x27a
 
 PRODUCT_COPY_FILES += \
