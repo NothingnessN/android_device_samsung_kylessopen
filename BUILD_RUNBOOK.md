@@ -19,31 +19,52 @@ Create `.repo/local_manifests/trim.xml` in the tree root before the first `repo 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest>
-  <!-- Kernels: the KarmaKernel checkout is placed manually (section 2). -->
-  <remove-project name="LineageOS/android_kernel_common" />
-  <remove-project name="LineageOS/android_kernel_samsung_msm7x27a" />
-  <!-- Other devices: this product builds only device/samsung/kylessopen. -->
-  <remove-project name="LineageOS/android_device_common" />
-  <!-- Host/arch prebuilts that a 32-bit ARM Linux build never uses. -->
-  <remove-project name="LineageOS/android_prebuilts_gcc_darwin-x86_arm_arm-eabi-4.8" />
-  <remove-project name="LineageOS/android_prebuilts_gcc_darwin-x86_arm_arm-linux-androideabi-4.9" />
-  <remove-project name="LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9" />
-  <remove-project name="LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-eabi-4.8" />
-  <remove-project name="LineageOS/android_prebuilts_gcc_linux-x86_x86_x86_64-linux-android-4.9" />
-  <remove-project name="LineageOS/android_prebuilts_clang_host_linux-x86" />
-  <!-- Emulator, CTS and reference boards: not part of a handset image build. -->
+  <!-- Emulator-only boards; this device builds from device/samsung/kylessopen. -->
+  <remove-project name="device/generic/mini-emulator-arm64" />
+  <remove-project name="device/generic/mini-emulator-armv7-a-neon" />
+  <remove-project name="device/generic/mini-emulator-mips" />
+  <remove-project name="device/generic/mini-emulator-x86" />
+  <remove-project name="device/generic/mini-emulator-x86_64" />
+  <remove-project name="device/generic/qemu" />
+  <remove-project name="device/generic/x86" />
+  <remove-project name="device/generic/x86_64" />
+  <remove-project name="LineageOS/android_device_generic_arm64" />
+  <remove-project name="LineageOS/android_device_generic_goldfish" />
+  <remove-project name="LineageOS/android_device_generic_mips" />
+  <remove-project name="LineageOS/android_device_google_atv" />
+  <!-- Compilers for hosts and targets this 32-bit ARM build never uses. -->
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/aarch64/aarch64-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/arm/arm-eabi-4.8" />
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/arm/arm-linux-androideabi-4.9" />
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/host/i686-apple-darwin-4.2.1" />
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/mips/mips64el-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/darwin-x86/x86/x86_64-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/linux-x86/mips/mips64el-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/linux-x86/x86/x86_64-linux-android-4.9" />
+  <remove-project name="platform/prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8" />
+  <remove-project name="platform/prebuilts/clang/darwin-x86/host/3.6" />
+  <remove-project name="platform/prebuilts/python/darwin-x86/2.7.5" />
+  <!-- Host IDE/emulator/CTS payloads. -->
+  <remove-project name="platform/prebuilts/android-emulator" />
+  <remove-project name="platform/prebuilts/qemu-kernel" />
+  <remove-project name="platform/prebuilts/eclipse" />
+  <remove-project name="platform/prebuilts/eclipse-build-deps" />
+  <remove-project name="platform/cts" />
+  <remove-project name="platform/sdk" />
   <remove-project name="LineageOS/android_development" />
-  <remove-project name="LineageOS/android_sdk" />
-  <remove-project name="LineageOS/android_cts" />
 </manifest>
 ```
 
 Notes and cautions:
 
-- **Keep** `prebuilts/gcc/linux-x86/arm/arm-eabi-4.8` (the kernel compiler `$KERNEL_TOOLCHAIN`) and the host GCC project used for host binaries. Only remove the *darwin*, *aarch64*, *x86* and *clang-host* variants. If `repo list` shows different names on the CM manifest (for example a versioned `prebuilts/gcc/linux-x86/arm/arm-eabi-4.8` id), copy the exact name.
+- The names above were checked against the actual `cm-13.0` `default.xml` (493 projects) on 2026-12-12. Note the two prefixes: AOSP-remote projects use `platform/...`, LineageOS-remote projects use `LineageOS/...`. A `<remove-project>` with the wrong prefix aborts the sync, so re-check with `repo list` if the manifest is ever re-pinned.
+- **Keep** `platform/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8` (the kernel compiler `$KERNEL_TOOLCHAIN`), `platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9` (userspace), `platform/prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.15-4.8` (host binaries), `platform/prebuilts/sdk` (contains `tools/jack-admin` and the SDK jars) and `platform/prebuilts/misc`.
 - **Keep** `external/mesa3d` and `external/selinux` — softpipe is the diagnostic fallback and `external/selinux` is used by policy tools.
-- Removing kernels, `development`, `sdk` and `cts` saves the largest amount of data; `--depth=1` removes history. Expect roughly 8–12 GiB of source instead of the 20+ GiB a full CM13 sync uses; treat that as an estimate, not a measurement.
+- This device has no per-device kernel project in the CM manifest (kernels are pulled by `roomservice` only for devices that ask), so there is nothing to remove there; the KarmaKernel is placed manually in section 2.
+- Removing the emulator boards, alternate compilers, `development`, `sdk` and `cts` plus `--depth=1` is expected to bring the tree to roughly 8–12 GiB instead of 20+ GiB. Treat that as an estimate.
 - If a later step genuinely needs a removed project, delete its line and run `repo sync <path>` for just that project.
+
 
 
 ### 1.2 Copy-paste provisioning on the PC
@@ -92,17 +113,18 @@ docker exec -it cm13build bash -lc '
   repo init -u https://github.com/LineageOS/android -b cm-13.0 \
     --depth=1 --no-clone-bundle --no-tags'
 
-# 6. Write the trimming local manifest from section 1.1, then check names.
+# 6. Create the local-manifest directory, then paste the section 1.1 XML into it.
+docker exec -it cm13build bash -lc '
+  mkdir -p /srv/android/cm13/.repo/local_manifests &&
+  echo "Now write /srv/android/cm13/.repo/local_manifests/trim.xml from section 1.1"'
+
+# Optional: confirm every removed name exists in this manifest revision.
 docker exec -it cm13build bash -lc '
   export PATH=/srv/android/bin:$PATH &&
   cd /srv/android/cm13 &&
-  mkdir -p .repo/local_manifests &&
-  cat > .repo/local_manifests/trim.xml <<XML
-<?xml version="1.0" encoding="UTF-8"?>
-<manifest>
-</manifest>
-XML
-  repo list | wc -l'
+  repo list > /tmp/projects.txt &&
+  grep -o "name=\"[^\"]*\"" .repo/local_manifests/trim.xml | cut -d\" -f2 |
+    while read -r p; do grep -qx "$p" /tmp/projects.txt || echo "NOT IN MANIFEST: $p"; done'
 
 # 7. Add each <remove-project> line from section 1.1, then dry-run, then sync.
 docker exec -it cm13build bash -lc '
