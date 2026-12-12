@@ -52,7 +52,7 @@ If v30 fails on the handset, first distinguish a policy-load/readback failure fr
 
 ### 0006 — `karma_defconfig`: CM13 init requirements
 
-- **Commit:** `6037f0eb` ([patch](kernel-patches/0006-ARM-configure-KarmaKernel-for-CM13-init.patch), +7/−7).
+- **Commit:** `843ead6e`, formerly `6037f0eb` ([patch](kernel-patches/0006-ARM-configure-KarmaKernel-for-CM13-init.patch), +7/−7).
 - **Reason and 3.0 adaptation:** Enable `CONFIG_CPUSETS` for `mount cpuset` and the `cpus`, `mems`, and `tasks` files CM13 init configures on CPU/node 0. Enable `CONFIG_CGROUP_MEM_RES_CTLR` for the `/dev/memcg` mount. This kernel's memcg lacks `memory.pressure_level`; CM13 lmkd uses the in-kernel LMK interface if `minfree` is writable. Leave memcg swap accounting off. Enable `CONFIG_TMPFS_XATTR` for the `security.*` attribute operations used when init restores `/dev` labels. Clear the built-in command line and select the bootloader command line so `BoardConfig.mk` controls `androidboot.selinux`. The Melfas Kyle/Kyle G2 and early-suspend selections remain enabled.
 - **File:** `arch/arm/configs/karma_defconfig`.
 - **Risk and tests:** Medium; check the generated `.config`, memory overhead, and actual boot arguments. In boot and recovery inspect `/proc/cmdline` for `androidboot.hardware=kylessopen` and the expected single permissive argument for userdebug. In Android check `/proc/cgroups`, cpuset tasks and CPU 0 membership, `/dev/memcg`, tmpfs labels (`ls -Z` on `/dev` and `/dev/socket`), lmkd's in-kernel interface, and `/proc/swaps` for zram. Verify touch across screen blank/wake and that `scaling_available_frequencies` still contains `1360000` on the Kyle board.
