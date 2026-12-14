@@ -89,3 +89,25 @@ Keep Wi-Fi deferred during initial launcher bring-up, together with RIL, camera,
 - All six patches passed `git diff --check` and source-hunk checkpatch-style review (zero errors/warnings using the kernel's checkpatch with Perl regex escaping adjusted in scratch). The mail format retains the local commit messages, which have some long body lines.
 - Replayed from `890f44ee` with a scratch Git index: `git apply --cached --check`, then `git apply --cached`, and tree comparison after each patch. The replayed trees matched the corresponding commits and final branch. The three protected SHA-256 sums in [PORTING_NOTES.md](PORTING_NOTES.md#user-changes-must-be-preserved) matched at baseline and after every patch, in the kernel tree and the replay.
 - Cross-read the policy layouts and consumers, Binder paths, ARM syscalls, and the defconfig against `Kconfig` and the checked CM13 callers. No generated `.config`, kernel or Android build, policy compile/load, flash, or handset test was performed.
+
+## 0007-ath6kl-Disable-HTC-receive-bundling.patch
+
+The AR6003 target advertises receive bundling and `ath6kl_sdio` enables
+`target->rx_bndl_enable` whenever `max_rx_bndl_sz` is set.  On this firmware
+the bundled receive path reaches `ath6kl_htc_rxmsg_pending_handler()` with a
+corrupt packet descriptor and faults the `ksdioirqd` worker as soon as a real
+data connection carries traffic, rebooting the device.
+
+The patch never enables receive bundling: `HTC_SETUP_COMP_FLG_RX_BNDL_EN` is
+advertised only when `rx_bndl_enable` is set, and `htc_setup_msg_bndl()` leaves
+it false.  Single-packet receive and transmit bundling are unchanged.  The
+module must still be built against the running kernel's exact config,
+`Module.symvers` and release (see [Wi-Fi module rebuild](#wi-fi-module-rebuild-on-the-server)
+above) and installed at `/system/lib/modules/ath6kl_sdio.ko`; the kernel image
+is not touched.
+
+Apply from the root of the kernel tree:
+
+    git apply /path/to/0007-ath6kl-Disable-HTC-receive-bundling.patch
+
+Then rebuild `ath6kl_sdio.ko` (and repackage only the module).

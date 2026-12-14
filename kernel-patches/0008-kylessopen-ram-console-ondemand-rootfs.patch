@@ -1,0 +1,106 @@
+diff --git a/arch/arm/configs/karma_defconfig b/arch/arm/configs/karma_defconfig
+index cf561946..b6b55308 100644
+--- a/arch/arm/configs/karma_defconfig
++++ b/arch/arm/configs/karma_defconfig
+@@ -574,10 +574,10 @@ CONFIG_CPU_FREQ=y
+ CONFIG_CPU_FREQ_TABLE=y
+ CONFIG_CPU_FREQ_STAT=y
+ CONFIG_CPU_FREQ_STAT_DETAILS=y
+-CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y
++# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set
+ # CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE is not set
+ # CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE is not set
+-# CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND is not set
++CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
+ # CONFIG_CPU_FREQ_DEFAULT_GOV_CONSERVATIVE is not set
+ # CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE is not set
+ CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+diff --git a/arch/arm/mach-msm/board-kyle.c b/arch/arm/mach-msm/board-kyle.c
+index 16fbdcd8..986a7d30 100755
+--- a/arch/arm/mach-msm/board-kyle.c
++++ b/arch/arm/mach-msm/board-kyle.c
+@@ -45,6 +45,7 @@
+ #include <linux/gpio.h>
+ #include <linux/android_pmem.h>
+ #include <linux/bootmem.h>
++#include <linux/memblock.h>
+ #include <linux/mfd/marimba.h>
+ #include <mach/vreg.h>
+ #include <linux/power_supply.h>
+@@ -2864,10 +2865,52 @@ static struct reserve_info msm7x27a_reserve_info __initdata = {
+ 	.paddr_to_memtype = msm7x27a_paddr_to_memtype,
+ };
+ 
++/*
++ * Persistent ram_console buffer.  It sits just below the pmem mempool so
++ * that the kernel never hands it out, and so that a warm reset leaves the
++ * previous kernel log in place for /proc/last_kmsg.
++ */
++#define RAM_CONSOLE_SIZE	(256 * 1024)
++static phys_addr_t kyle_ram_console_phys;
++
++static struct resource ram_console_resource[] = {
++	{
++		.name	= "ram_console",
++		.flags	= IORESOURCE_MEM,
++	},
++};
++
++static struct platform_device ram_console_device = {
++	.name		= "ram_console",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(ram_console_resource),
++	.resource	= ram_console_resource,
++};
++
+ static void __init msm7x27a_reserve(void)
+ {
++	struct memtype_reserve *mt;
++	phys_addr_t phys;
++
+ 	reserve_info = &msm7x27a_reserve_info;
+ 	msm_reserve();
++
++	mt = &msm7x27a_reserve_table[MEMTYPE_EBI1];
++	if (!mt->size || !mt->start)
++		return;
++
++	phys = (mt->start - RAM_CONSOLE_SIZE) & ~(phys_addr_t)(0x100000 - 1);
++	if (memblock_remove(phys, RAM_CONSOLE_SIZE)) {
++		pr_err("ram_console: failed to reserve %u bytes at 0x%llx\n",
++		       RAM_CONSOLE_SIZE, (unsigned long long)phys);
++		return;
++	}
++
++	kyle_ram_console_phys = phys;
++	ram_console_resource[0].start = phys;
++	ram_console_resource[0].end = phys + RAM_CONSOLE_SIZE - 1;
++	pr_info("ram_console: reserved %u bytes at 0x%llx\n",
++		RAM_CONSOLE_SIZE, (unsigned long long)phys);
+ }
+ 
+ static void __init msm_device_i2c_init(void)
+@@ -4003,6 +4046,9 @@ static void __init msm7x2x_init(void)
+ 	if (machine_is_msm7x27a_ffa() || machine_is_msm7625a_ffa())
+ 		//msm_init_pmic_vibrator();
+ #endif
++	if (kyle_ram_console_phys)
++		platform_device_register(&ram_console_device);
++
+ 	/*7x25a kgsl initializations*/
+ 	msm7x25a_kgsl_3d0_init();
+ }
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index fd2dd17b..63865c87 100755
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -407,6 +407,9 @@ static int sb_finish_set_opts(struct super_block *sb)
+ 	if (strncmp(sb->s_type->name, "sysfs", sizeof("sysfs")) == 0)
+ 		sbsec->flags |= SE_SBLABELSUPP;
+ 
++	if (!strcmp(sb->s_type->name, "rootfs"))
++		sbsec->flags |= SE_SBLABELSUPP;
++
+ 	/* Initialize the root inode. */
+ 	rc = inode_doinit_with_dentry(root_inode, root);
+ 

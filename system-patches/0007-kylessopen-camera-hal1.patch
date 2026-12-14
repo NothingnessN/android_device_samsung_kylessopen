@@ -1,0 +1,29 @@
+diff --git a/src/com/android/camera/one/config/OneCameraFeatureConfigCreator.java b/src/com/android/camera/one/config/OneCameraFeatureConfigCreator.java
+index 0cedb183e..7994d4131 100644
+--- a/src/com/android/camera/one/config/OneCameraFeatureConfigCreator.java
++++ b/src/com/android/camera/one/config/OneCameraFeatureConfigCreator.java
+@@ -41,7 +41,8 @@ public class OneCameraFeatureConfigCreator {
+     public static OneCameraFeatureConfig createDefault(ContentResolver contentResolver,
+             MemoryManager memoryManager) {
+         // Enable CaptureModule on all M devices.
+-        boolean useCaptureModule = true;
++        // The kylessopen HAL1 JPEG is corrupted in the legacy ImageReader path.
++        boolean useCaptureModule = !"kylessopen".equals(android.os.Build.DEVICE);
+         Log.i(TAG, "CaptureModule? " + useCaptureModule);
+ 
+         // HDR+ has multiple levels of support.
+diff --git a/src_pd/com/android/camera/util/GservicesHelper.java b/src_pd/com/android/camera/util/GservicesHelper.java
+index 12ae56a5e..229f5f2d5 100644
+--- a/src_pd/com/android/camera/util/GservicesHelper.java
++++ b/src_pd/com/android/camera/util/GservicesHelper.java
+@@ -54,8 +54,8 @@ public class GservicesHelper {
+     }
+ 
+     public static boolean useCamera2ApiThroughPortabilityLayer(ContentResolver contentResolver) {
+-        // Use the camera2 API by default. This only affects PhotoModule on L.
+-        return true;
++        // PhotoModule must also request the native HAL1 path on this device.
++        return !"kylessopen".equals(android.os.Build.DEVICE);
+     }
+ 
+     public static boolean isGcamEnabled(ContentResolver contentResolver) {

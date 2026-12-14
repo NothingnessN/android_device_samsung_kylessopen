@@ -1,0 +1,25 @@
+diff --git a/libs/gui/Surface.cpp b/libs/gui/Surface.cpp
+index 2e78a6b6f..0d9862b98 100644
+--- a/libs/gui/Surface.cpp
++++ b/libs/gui/Surface.cpp
+@@ -146,7 +146,19 @@ int Surface::hook_dequeueBuffer_DEPRECATED(ANativeWindow* window,
+     int result = c->dequeueBuffer(&buf, &fenceFd);
+     sp<Fence> fence(new Fence(fenceFd));
+     int waitResult = fence->waitForever("dequeueBuffer_DEPRECATED");
+-    if (waitResult != OK) {
++    if (waitResult == -ENOSYS || waitResult == -ENOTTY) {
++        /*
++         * This 3.0 kernel has no Android sync driver.  Legacy EGL blobs
++         * (notably Adreno 200) can still carry a non-sync fd in the queue
++         * slot; sync_wait() then fails with ENOSYS/ENOTTY.  The legacy
++         * PMEM/genlock path already serializes access synchronously, so
++         * the deprecated API can proceed without a kernel fence instead
++         * of failing the dequeue and aborting the render thread with
++         * EGL_BAD_ALLOC.
++         */
++        ALOGW("dequeueBuffer_DEPRECATED: fence wait unsupported (%s); "
++                "continuing without a fence", strerror(-waitResult));
++    } else if (waitResult != OK) {
+         ALOGE("dequeueBuffer_DEPRECATED: Fence::wait returned an error: %d",
+                 waitResult);
+         c->cancelBuffer(buf, -1);

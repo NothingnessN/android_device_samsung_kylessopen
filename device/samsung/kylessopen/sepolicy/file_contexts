@@ -10,3 +10,6 @@
 /dev/kgsl(-[23]d[01])?           u:object_r:gpu_device:s0
 /dev/genlock                    u:object_r:gpu_device:s0
 /dev/pmem                       u:object_r:graphics_device:s0
+
+# Camera control/frame/picture/config nodes used by liboemcamera.
+/dev/msm_camera(/.*)?           u:object_r:camera_device:s0

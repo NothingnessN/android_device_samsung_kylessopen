@@ -5,3 +5,16 @@ system/etc/firmware/yamato_pm4.fw:system/etc/firmware/yamato_pm4.fw
 
 # The Adreno EGL libraries need the Stage 4 ABI work before packaging.
 # The legacy non-PIE binaries and peripheral HALs are not part of this product.
+
+# Adreno 200 userspace (CM11 GT-S7560 prebuilt/system). These are the six
+# files covered by the device-local bionic SDK 23 textrel exception:
+# eglsubAndroid, libEGL_adreno200, libGLESv1_CM_adreno200,
+# libGLESv2_adreno200, libgsl and libsc-a2xx. CM13's EGL loader reads
+# /system/lib/egl/libEGL_*.so directly and does not use egl.cfg, so no
+# egl.cfg is installed. libstlport.so is built from source, not taken here.
+system/lib/egl/eglsubAndroid.so:system/lib/egl/eglsubAndroid.so
+system/lib/egl/libEGL_adreno200.so:system/lib/egl/libEGL_adreno200.so
+system/lib/egl/libGLESv1_CM_adreno200.so:system/lib/egl/libGLESv1_CM_adreno200.so
+system/lib/egl/libGLESv2_adreno200.so:system/lib/egl/libGLESv2_adreno200.so
+system/lib/libgsl.so:system/lib/libgsl.so
+system/lib/libsc-a2xx.so:system/lib/libsc-a2xx.so

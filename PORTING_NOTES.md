@@ -305,3 +305,112 @@ Recovery is set to reuse the CM11 `fstab.qcom`, with a custom CWM init/key mappi
 - Checked shell syntax with `sh -n`/`bash -n`, all eight device overlay XML files for well-formedness, the five fstab fields, init keywords against CM13, and selected defconfig settings against their Kconfig definitions and drivers. These are source checks, not a Kconfig-generated `.config`, an init boot log, or an Android build.
 - Stage 1 branch comparisons used individual source files (about 1.4 MB in total). See CM13 [init and ueventd](https://github.com/LineageOS/android_system_core/tree/cm-13.0/init), [root init.rc](https://github.com/LineageOS/android_system_core/blob/cm-13.0/rootdir/init.rc), [fs_mgr](https://github.com/LineageOS/android_system_core/tree/cm-13.0/fs_mgr), [Binder build](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/libs/binder/Android.mk), [vold](https://github.com/LineageOS/android_system_vold/blob/cm-13.0/VolumeManager.cpp), and [policy build](https://github.com/LineageOS/android_external_sepolicy/blob/cm-13.0/Android.mk).
 - Graphics and loader references: CM13 [EGL loader](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/opengl/libs/EGL/Loader.cpp), [SurfaceComposerClient](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/libs/gui/SurfaceComposerClient.cpp), [HWComposer](https://github.com/LineageOS/android_frameworks_native/blob/cm-13.0/services/surfaceflinger/DisplayHardware/HWComposer.cpp), and [bionic linker](https://github.com/LineageOS/android_bionic/blob/cm-13.0/linker/linker.cpp). For comparison: CM12.1 [SurfaceComposerClient](https://github.com/LineageOS/android_frameworks_native/blob/cm-12.1/libs/gui/SurfaceComposerClient.cpp), [policy build](https://github.com/LineageOS/android_external_sepolicy/blob/cm-12.1/Android.mk), and AOSP [5.1.1 linker](https://android.googlesource.com/platform/bionic/+/android-5.1.1_r38/linker/linker.cpp).
+
+## Camera bring-up (2026-12-14)
+
+The stock ICS camera userspace is the only viable path on this SoC, so the HAL
+was made loadable instead of rewritten. Runtime status: **awaiting the first
+flash/test**.
+
+### Root causes found
+
+- **CameraService could not load any module.** `camera.msm7x27a.so` exports
+  `HMI`, but the symbol points at an all-zero `hw_module_t` in `.data`.
+  libhardware does `strcmp(id, hmi->id)` and faults/returns `-ENOENT`. A fully
+  initialised copy exists at `0x26020` (tag `HWMT`, api `0x0100`, id `camera`,
+  name `Qcamera`, author `Qcom`, methods `0x26c48`), and the real function
+  pointers sit at `0x26c40`/`0x26c44`/`0x26c48`.
+- **The blob's libcamera_client ABI is older than CM13's.** The HAL imports
+  `VectorImpl`/`SortedVectorImpl` reserved virtual slots, the long-offset
+  `MemoryBase` constructor, `MemoryHeapPmem`, and vendor `CameraParameters`
+  keys (`HDR_ENABLE`, `MCE_ENABLE`, …) that CM13 no longer exports.
+- **PMEM is group-only on CM13.** `/dev/pmem` is `system:graphics 0660`, but
+  mediaserver's supplementary groups are `audio camera …` without `graphics`.
+  The legacy PMEM heap therefore could not open `/dev/pmem`.
+- **The 3.2 MP cap is a table entry, not a sensor limit.** The generic
+  picture-size list in `liboemcamera.so` contains `2592x1944`, which exceeds
+  the S5K4ECGX maximum. The HAL filters the list against the sensor maximum,
+  leaving `2048x1536` as the largest usable size.
+
+### Fixes
+
+- `libcamsh.so` (device `libshims/camera`) provides the empty ABI symbols, the
+  long-offset `MemoryBase` constructor and `MemoryHeapPmem`, plus a valid
+  `HMI` that forwards to the real blob entry points. The blob's unused
+  `libexpat.so` NEEDED slot is rewritten to `libcamsh.so`, and its `HMI`
+  dynstr name is changed to `ZMI` so libhardware falls through to the shim.
+- `include/camera/CameraParametersExtra.h` adds the 86 vendor keys and 6
+  methods through `TARGET_SPECIFIC_HEADER_PATH`.
+- `tools/patch_camera_blobs.py` makes both blob patches reproducible. The
+  `2592x1944` entry is replaced with `2560x1920`, the sensor's real 5 MP size.
+- Device init creates `/data/misc/camera`; ueventd opens the PMEM heaps and
+  gives the msm camera nodes to the `camera` group; `/dev/msm_camera` is
+  labelled `camera_device` for a future enforcing policy.
+
+### Validation plan
+
+Flash `kylessopen-camera-t13.zip` then `kylessopen-camboot-t13.zip`. After
+boot, `dumpsys media.camera` must list two devices and no “Could not load
+camera HAL module” line. Opening the camera should produce
+`/dev/msm_camera/*` opens from `mediaserver`, and the size selector should
+offer `2560x1920`. Collect `logcat -b all -d` and
+`dumpsys media.camera` before and after opening the app.
+
+## Encryption and rapid-tap crash fixes (2026-12-14)
+
+### dm-crypt table format (data encryption failure)
+
+Qualcomm's HW-FDE commit changed `load_crypto_mapping_table()` in
+`system/vold/cryptfs.c` to always emit six dm-crypt fields. This 3.0 kernel's
+`crypt_ctr()` accepts exactly five, so every software-FDE table load failed
+with `crypt: Not enough arguments`. The 2026-12-13 attempt only wrote the
+crypto footer; `/data` stayed plaintext. `system-patches/0001` restores the
+five-field table for software `crypt` and keeps the sixth field only for
+Qualcomm's `req-crypt`.
+
+### Legacy fence wait and EGL_BAD_ALLOC (rapid double-tap crashes)
+
+The 3.0 kernel has no Android sync driver. When the CM11 Adreno 200 EGL blob
+resizes a window during fast app switches, the deprecated
+`ANativeWindow::dequeueBuffer` path calls `Fence::waitForever()`, whose
+`SYNC_IOC_WAIT` ioctl returns `ENOSYS`. The blob reports
+`dequeue native buffer fail: Function not implemented` and then
+`eglSurfaceResize: EGL_BAD_ALLOC`. `EglManager::swapBuffers()` treated every
+error except `EGL_BAD_SURFACE` as fatal and aborted the app.
+
+Two fixes:
+
+* `frameworks-patches/0002` lets the deprecated dequeue continue when the
+  fence wait is unsupported (`ENOSYS`/`ENOTTY`); the legacy PMEM/genlock path
+  still serializes buffer access.
+* `frameworks-patches/0003` makes `EGL_BAD_ALLOC` recoverable in
+  `EglManager::swapBuffers()`, matching `EGL_BAD_SURFACE`. `CanvasContext`
+  then drops and reallocates the surface instead of aborting.
+
+### Recovery packages
+
+* `kylessopen-unencrypt-data-t14.zip` (TWRP): verifies and backs up the 16 KiB
+  crypto footer, then zeroes it. It does not format `/data`, `/boot` or
+  `/recovery`.
+* `kylessopen-system-t14.zip` (TWRP): installs the rebuilt `vold`, `libgui`
+  and `libhwui`.
+
+### Notification/QS panel background (low-RAM)
+
+With `ro.config.low_ram=true`, `PhoneStatusBar` replaced the panel background
+with the opaque `notification_panel_solid_background`, so the pulled-down
+shade was a flat block instead of the dimmed wallpaper the `ScrimController`
+normally produces. `frameworks-patches/0001` now keeps the panel transparent
+in every bar state; only the ScrimController gradient dims the wallpaper.
+This extends the earlier keyguard-only fix to the notification and Quick
+Settings shade.
+
+### RIL build dependency (libril.so)
+
+The stock `rild` blob links against `libril.so`, and CM's `libreference-ril`
+(always in `base.mk`) links it too.  The vendor blob set only ships
+`libril-qc-*.so` (the QMI/QCRIL implementation), not `libril.so`.  Setting
+`BOARD_PROVIDES_LIBRIL := true` therefore skipped AOSP's `hardware/ril/libril`
+and left the build with no rule for `libril_intermediates/export_includes`.
+It is now `false`, so AOSP `libril.so` is built and installed, matching the
+stock `rild`.

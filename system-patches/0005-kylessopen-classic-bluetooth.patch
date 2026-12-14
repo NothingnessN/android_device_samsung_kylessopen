@@ -1,0 +1,14 @@
+diff --git a/services/core/java/com/android/server/BluetoothManagerService.java b/services/core/java/com/android/server/BluetoothManagerService.java
+index dbdffef4a93..e6a6c2411f3 100644
+--- a/services/core/java/com/android/server/BluetoothManagerService.java
++++ b/services/core/java/com/android/server/BluetoothManagerService.java
+@@ -1464,6 +1464,9 @@ class BluetoothManagerService extends IBluetoothManager.Stub {
+                                                         PackageManager.FEATURE_BLUETOOTH_LE)) {
+                             Intent i = new Intent(IBluetoothGatt.class.getName());
+                             doBind(i, mConnection, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT, UserHandle.CURRENT);
++                        } else if ("kylessopen".equals(android.os.Build.DEVICE) && mEnable) {
++                            // Classic-only product. No GATT binding will advance BLE_ON to ON.
++                            onBluetoothGattServiceUp();
+                         }
+                     }
+                     sendBleStateChanged(prevState, newState);

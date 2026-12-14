@@ -1,0 +1,18 @@
+diff --git a/services/surfaceflinger/DisplayHardware/HWComposer.cpp b/services/surfaceflinger/DisplayHardware/HWComposer.cpp
+index 17e91d929..88011f893 100644
+--- a/services/surfaceflinger/DisplayHardware/HWComposer.cpp
++++ b/services/surfaceflinger/DisplayHardware/HWComposer.cpp
+@@ -179,7 +179,12 @@ HWComposer::HWComposer(
+         config.height = mFbDev->height;
+         config.xdpi = mFbDev->xdpi;
+         config.ydpi = mFbDev->ydpi;
+-        config.refresh = nsecs_t(1e9 / mFbDev->fps);
++        float fps = mFbDev->fps;
++        if (fps <= 0.0f) {
++            ALOGW("Framebuffer reports invalid fps (%f), assuming 60 Hz", fps);
++            fps = 60.0f;
++        }
++        config.refresh = nsecs_t(1e9 / fps);
+         disp.configs.push_back(config);
+         disp.currentConfig = 0;
+     } else if (mHwc) {
