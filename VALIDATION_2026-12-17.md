@@ -306,3 +306,40 @@ tamamlandı; erken kernel olaylarının yokluğu bu iki dökümle kanıtlanamaz.
 Son ek BT kapatma denemesi enabled=false fakat state=15/BLE_ON'da kaldı ve
 UART/bluesleep etkin görünüyordu. Bu tam donanım OFF ölçümü değildir; OFF/ON
 batarya tüketim farkı çıkarılmadı. Ardından BT state=12/ON geri doğrulandı.
+
+## Hardware Composer feasibility review (English)
+
+This section was added after the device observations above. Labels follow the
+status vocabulary used in `HWC_DESIGN.md`.
+
+- **TEMPORARILY VERIFIED:** the installed SurfaceFlinger dump had Adreno 200
+  GLES2, 60 Hz configuration, three 480×800 framebuffer buffers and no HWC
+  module. Existing 120-frame launcher/Settings samples are slow, but they do
+  not identify HWC absence as the cause.
+- **VERIFIED (source):** the CM11 reference device configuration at
+  `KylessPAC/android_device_samsung_kylessopen@666fc991859d2e119d021d88fd8454b8f4e82fcd`
+  requests `copybit.msm7x27a`, `gralloc.msm7x27a`, and
+  `hwcomposer.msm7x27a`; it sets `TARGET_QCOM_DISPLAY_VARIANT := legacy`,
+  `TARGET_NO_HW_VSYNC := true`, and `ro.config.low_ram=true`. Current CM13
+  SurfaceFlinger accepts HWC API 1.0–1.5; API 1.0's `set()` replaces
+  `eglSwapBuffers()`, while API 1.1+ adds framebuffer-target/fence handling,
+  and API 1.3 adds virtual displays.
+- **VERIFIED (kernel source):** KarmaKernel selects MDP303, PMEM, and genlock;
+  ION and MDP4 are not selected. `MSMFB_BLIT` is dispatched to `msmfb_blit()`;
+  MDP DMA2 uses `MDP_DMA_P_DONE`, but its killable wait result is ignored and
+  panel/busy paths can skip a transfer. These interfaces establish available
+  source paths, not safe HWC retirement.
+- **SOURCE-ONLY decision:** no HWC HAL or property switch is added in this
+  revision. A framebuffer-only HWC would retain GLES composition and has no
+  measured benefit. A CAF copybit/overlay implementation needs additional
+  format, synchronization, and DMA ownership proof. The evidence and risks are
+  in [`HWC_DESIGN.md`](HWC_DESIGN.md).
+- **NOT TESTED:** MDP copybit/overlay latency and correctness on the panel,
+  HWC power/blank handling, HWC on/off A/B/A frame statistics, and tearing or
+  camera/video regressions. Since this build contains no HWC, there is no
+  enable/disable command or HWC-in-use SurfaceFlinger evidence to report.
+
+The existing `/system` partition limit remains **1,153,433,600 bytes**. No new
+HWC module/binary was added. The expanded ext4 image, available blocks, and the
+combined installed size after the pending platform changes remain **NOT
+TESTED** until the owner builds an image; see `BUILD_RUNBOOK.md` section 5.
