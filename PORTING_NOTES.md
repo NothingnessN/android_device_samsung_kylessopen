@@ -1,5 +1,9 @@
 # GT-S7560 (kylessopen) → CM13 porting notes
 
+**2026-12-17 durum eki:** Güncel doğrulamalar, açık grafik/BT sorunları ve
+batarya kaynak haritası [VALIDATION_2026-12-17.md](VALIDATION_2026-12-17.md)
+dosyasında. Aşağıdaki UNBUILT bölümleri tarihsel aşama kayıtlarıdır.
+
 **Current stage:** 4 — Adreno 200 design and server handoff (Tasks 1–2). **Port status: UNBUILT / UNVERIFIED.**
 
 **Prepared:** `cm_kylessopen-userdebug` for Android 6.0.1, using the copied KarmaKernel working tree and `TARGET_KERNEL_CONFIG := karma_defconfig`. The first milestone is the launcher with display, touch, and USB ADB.

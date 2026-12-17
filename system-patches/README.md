@@ -69,3 +69,36 @@ Both cameras use the QVGA profile. The HAL shim copies one 320x240 YUV420
 frame before returning the PMEM buffer. Update the frame size handling
 before enabling higher resolutions. Check audio sync on longer clips and
 repeat photo capture in the rebuilt Camera2 app.
+
+## 0008-logd-bound-kernel-tag-parser.patch
+
+Apply in `system/core`. **SADECE KAYNAKTA**: the installed `logd.klogd`
+crashed in kernel message parsing. Truncated bracketed tags can exhaust
+`taglen` inside the loop and decrement it again, and short tags can cause
+out-of-range comparisons. Bound those accesses and check the message
+pointer before subtracting it from the end of the input.
+
+Host validation extracts the actual parser block and places non-NUL-terminated
+inputs immediately before a protected page:
+
+    python3 system-patches/tests/check_logklog_bounds.py /srv/android/cm13/system/core/logd/LogKlog.cpp
+
+The unpatched code crashes; the patched code passes boundary cases and
+200,000 generated lines with AddressSanitizer/UndefinedBehaviorSanitizer.
+This does not replace a built `logd` test. The runtime workaround currently
+sets `logd.klogd=false`; kernel evidence is collected through `dmesg`.
+
+## 0009-kylessopen-mpeg4-decoding-timestamps.patch
+
+Apply in `frameworks/av`. **SADECE KAYNAKTA**: only `TARGET_DEVICE=kylessopen`
+enables the change and only `OMX.google.mpeg4.encoder` uses it. This encoder
+advertises I/P pictures and zero B frames. Rate control can emit empty output;
+ACodec recycles that output without notifying MediaCodecSource. Its input DTS
+queue otherwise retains skipped frame times. Retire inputs through the current
+output timestamp and use DTS=PTS for this encoder.
+
+In private sample analysis the maximum PTS-DTS gap was 0.528400 s (58 s clip)
+and 1.486022 s (longer clip). There is also an independent long-clip audio/video
+end-time gap. Rebuild validation must check both packet timing and a visible,
+audible event; no handset sync fix is claimed. No additional file is installed
+under `/system`; the changed library size must be measured after the owner builds.

@@ -1,0 +1,205 @@
+# GT-S7560 CM13 doğrulama ve batarya teşhisi
+
+Bu kayıt eski bring-up bölümlerinin güncel durum ekidir. ROM/kernel derlenmedi;
+bölüm yazma, şifreleme ve reboot yapılmadı. Fiziksel testler ertelendi.
+Ham log, medya ve kişisel tanımlayıcılar depoya alınmadı.
+
+## Cihaz ve doğrulama kapsamı
+
+13 Aralık tarihli `6.0.1 MOI10E` build ve
+`3.0.101-KarmaKernel-gab38cdf-dirty` çalışıyor; tüm güncel kaynakları içeren
+yeni build değil. RIL, BT vendor, kamera shim, Camera2 APK ve dalvik önbelleği
+geçici bind mount ile değişmiş. `kylink` yok. Kaynaktaki framework BT otomatik
+açılış değişikliği kurulu sayılmaz.
+
+| Alan | Etiket ve sonuç |
+| --- | --- |
+| vold | **DOĞRULANDI**: kurulu dosyanın SHA-256'sı beş alan düzeltmesinden sonra derlenen çıktı ile aynı. Yalnızca dahil oluş doğrulandı; şifreleme çalıştırılmadı. |
+| RIL | **GEÇİCİ DOĞRULANDI**: v6 kaydı, baseband, yalnız IMEI uzunluğu 15. SIM ilk loglarda takılı değildi, çalışırken takıldı. ABSENT'in regresyon olduğu gösterilemedi. |
+| Operatör/EDGE/arama/SMS | **TEST EDİLEMEDİ**: SIM takılı normal açılış, sonra kayıt/veri ve fiziksel arama/SMS gerekiyor. |
+| Fotoğraf | **GEÇİCİ DOĞRULANDI**: gerçek Camera2 APK'da API1 ile arka 2560×1920, ön 640×480 JPEG çözüldü. Eski APK CaptureModule yolunda bozuk JPEG ile çöküyordu. |
+| Video/galeri | **GEÇİCİ DOĞRULANDI**: MP4 ve galeri açılışı var; uzun kayıt, senkron ve kayıt sonrası launcher'a dönüş sorunu kapatılmadı. |
+| Bluetooth | **GEÇİCİ DOĞRULANDI**: BCSP/HCI başlangıcı ve elle BLE_ON→ON; tarama isteği kabul edildi. Gerçek hedef keşfi başarısız. Eşleştirme **TEST EDİLEMEDİ**; kapat/aç ve CPU döngüsü açık. |
+| Hoparlör | **DOĞRULANDI**: kullanıcı tekrar oynatılan medya tonunu duydu. İlk zil seviyesi sıfırdı; zil, kablolu kulaklık ve BT yönlendirmesi **TEST EDİLEMEDİ**. |
+| microSD | **DOĞRULANDI**: vold/FUSE altında bağlı; yazma/çıkarıp takma dayanıklılığı sınanmadı. |
+| Browser | **GEÇİCİ DOĞRULANDI**: gerçek HTTPS sayfasının metni uiautomator ile okundu. Kaynaktaki yazılımsal çizimin yeni build testi ayrıca gerekli. |
+| Wi-Fi | **DOĞRULANDI**: mevcut modüllerle HTTPS 200 ve son kısa koşuda 60/60 ping, kayıp yok; ortalama 50,848 ms, maksimum 260,114 ms. Uzun kararlılık kanıtı değil. Modüller değiştirilmedi. |
+| PIN | **TEST EDİLEMEDİ**: yalnız normal ekran kilidi seçicisi açıldı. Kullanıcının belirleyeceği PIN ile kilitle/aç gerekli. Şifreleme menüsü açılmadı. |
+
+## Video: süre ve zaman damgaları ayrı
+
+| Örnek | Son video PTS+süre | Son ses PTS+süre | En büyük video PTS−DTS |
+| --- | ---: | ---: | ---: |
+| Yaklaşık 58 sn | 58,022189 sn | 58,165986 sn | 0,528400 sn |
+| Uzun, eski profil | 143,196944 sn | 149,095329 sn | 1,486022 sn |
+
+İlk örnekte önceki 0,675 sn akış süresi farkı tek başına işitsel senkron
+ölçümü değil; paket bitiş farkı yaklaşık 0,144 sn. Uzun örnekte 5,898 sn
+bitiş farkı ayrıca açık.
+`frameworks/av/media/libstagefright/codecs/m4v_h263/enc/SoftMPEG4Encoder.cpp:436,491,515`
+giriş zamanını çıkışa taşır, sıfır bayt çıktı da üretebilir.
+`MediaCodecSource.cpp:589` her giriş zamanını DTS kuyruğuna ekler. Boş çıktılar
+ACodec tarafından tekrar kullanılıp üst katmana ulaşmayınca eski DTS birikir.
+0009 yaması yalnız bu cihazın yazılımsal MPEG-4 encoder'ında DTS=PTS kullanır.
+**SADECE KAYNAKTA**; cihaz testi yapılmadı.
+
+Son kontrollü logda launcher'a otomatik dönüşün nedeni kanıtlanmadı; BT
+ayarlarının açılması kamera onPause olayını tetiklemiş. Yeni build'de Kamera
+simgesinden 10 sn/2 dk kayıt, stop sonrası resumed activity ve crash logu
+ayrı alınmalı. Bu sorun senkron yamasıyla kapatılmış sayılmaz.
+
+## Akıcılık ve BT CPU döngüsü
+
+İlk launcher koşusunda 120 geçerli kare: ortanca 85,67 ms, p90 98,71 ms;
+%95,8'i 16,67 ms üzerinde. Hedeflenen akıcılık sağlanmıyor.
+BT HeadsetStateMac iş parçacığı tek CPU'nun yaklaşık %90'ını tüketiyordu.
+Native stack Looper hata günlüğünde; strace sürekli
+`epoll_pwait(...,16,-1,NULL,8) = EINVAL` gösterdi. Epoll tanıtıcısının başka
+iş parçacıklarında kapanıp eventfd olarak yeniden kullanılması yakalandı.
+Asıl nesne/kapama yolu kesinleşmedi; körlemesine Looper veya kernel yaması yok.
+Süreç yenileme ve kapat/aç sonrası sağlıklı BT koşusunda BT CPU %0,
+toplam boşta yaklaşık %3–4 görüldü. Sonraki başlangıçta hata yeniden üretildi;
+izleme zamanlaması da sonucu etkiliyor. Kalıcı BT düzeltmesi iddia edilmiyor.
+
+CPU döngüsü yokken Ayarlar'ın 120 kare örneği: ortanca 60,53 ms, p90 89,16 ms.
+Ortanca RenderThread kuyruğu 16,59 ms, çizim 10,02 ms, swap 14,40 ms.
+Grafik darboğazı bağımsız sürüyor. Performance governor ve preserve kapatma
+önceki denemelerde belirgin kazanç sağlamadı, geri alındı. Draw-defer A/B/A
+ortancaları 56,81 / 65,64 / 73,23 ms; fayda kanıtı yok, kalıcı ayar eklenmedi.
+Atrace tracing seçenekleri mevcut kernelde yok. EGL/gralloc/SF beklemelerini
+ayıran ölçüm gerekiyor; HWC/fence sözleşmesi ve korunan OC/dokunmatik değişmedi.
+
+Logd SIGSEGV ayrı: 0008 kesik parantezli tag/ kısa girdilerde sınır dışı
+erişimi engeller. Gerçek parser, korunan sayfa/ASan/UBSan testinde eski kodla
+çöküyor; yama ile sınır örnekleri ve 200.000 üretilmiş satır geçiyor.
+**SADECE KAYNAKTA**. Geçici `logd.klogd=false` mevcut; dmesg hâlâ okunuyor.
+
+## Batarya veri yolu: kaynak kanıtları
+
+Yollar `/srv/android/cm13/kernel/samsung/kylessopen` köküne göre.
+
+| İşlev | Dosya:satır | Bulgu |
+| --- | --- | --- |
+| Model seçimi | `arch/arm/mach-msm/board-kyle.c:808` | Koşulsuz D2_ACTIVE, yani 4,35 V dalı. vf_adc model seçmiyor. |
+| I2C/RCOMP | `arch/arm/mach-msm/board-kyle.c:815,825,838,846` | aries_charger.psy_fuelgauge bağlantısı, GPIO I2C bus 6, adres 0x36, CONFIG=0x501c. |
+| Voltaj | `drivers/power/fuelgauge_max17048.c:313` | Üst 12 bit ×1250 µV. |
+| SOC | `drivers/power/fuelgauge_max17048.c:331` | D2_ACTIVE ham yüzde yüzdelik biriminde floor(word×0,1953125), yaklaşık word/512×100. Sonuç floor((raw−110)×100/(9900−110)), 0–100 sınırı. |
+| Full-SOC | `include/linux/fuelgauge_max17048.h:43`; `drivers/power/fuelgauge_max17048.c:472` | Kyle FULL_SOC_DEFAULT=9900; D2_ACTIVE ayarlanabilir full_soc yerine sabit değeri seçiyor. |
+| Sıcaklık | `drivers/power/fuelgauge_max17048.c:681` | RCOMP 20°C'de 80; sıcak tarafta −0,3/°C, soğukta −6,075/°C, tamsayı bölme; alt CONFIG baytı 0x1c. 23°C'de yuvarlama nedeniyle 80 kalabilir, 24°C'de 79. |
+| Android yüzdesi | `drivers/power/msm_battery.c:1694,2289,2893` | Fuel gauge kaynak; modem SOC dalı seçilmiyor. Full flag 100, bazı koşullarda 100→99 ve 0→1. Büyük yükselmeyi süzen filtre yok. |
+| Periyot | `drivers/power/fuelgauge_max17048.c:45,492,956`; `drivers/power/msm_battery.c:284` | FG 30 sn deferrable work; msm_battery 20 sn. Sysfs capacity okuması SOC'yi de yeniler. |
+| Uyku/uyanma | `drivers/power/fuelgauge_max17048.c:989`; `drivers/power/msm_battery.c:3552` | FG işi iptal, resume'da hemen work; quick-start yok. msm_battery suspend alarmı <5% ise 1 dk, aksi halde 10 dk; resume work+20 sn timer. |
+| Reset yolları | `drivers/power/fuelgauge_max17048.c:265,606,839`; `drivers/power/msm_battery.c:1310` | MODE=0x4000 quick-start ve 500 ms bekleme; sysfs/özel property yolu. Yazılmadı. |
+| I2C hata kusuru | `drivers/power/fuelgauge_max17048.c:182` | i2c_transfer başarısı ==2 diye denetlenmiyor; hata/kısa aktarımda doldurulmamış tampon yine SOC/voltaj olabilir. Olay anında oluştuğu kanıtlanmadı. |
+| vf_adc | `drivers/power/msm_battery.c:2799` | Proc-comm ADC, varlık/şarj kontrolü; şarj bağlıyken eşik 500. 11/29/35 eşik altında; tek başına model kanıtı değil. |
+| Akım | `drivers/power/msm_battery.c:2942` | batt_fuel_current yalnız BQ27425 dalında doldurulur. MAX17048'de 0 ölçüm değil; chg_current_adc modem şarj alanıdır, net akım sayılmaz. |
+| USB | `drivers/misc/fsaxxxx_usbsw.c:427,576,591` | FSA attach/detach callback'leri şarj/USB durumunu etkiler; kablo çekilmeden hayalet şarj hipotezi sınanamaz. |
+
+### Sysfs ve healthd
+
+Sınıflar `ac,battery,usb`; ac/usb alanları `online,type,uevent`.
+Battery okunabilen alanları: batt_fuel_current, batt_full_check, batt_slate_mode,
+batt_temp, batt_temp_adc, batt_temp_aver, batt_temp_check, batt_temp_degc,
+batt_type, batt_vf, batt_vf_adc, batt_vol, batt_vol_adc, batt_vol_aver, capacity,
+charging_source, chargingblock_clear, chg_current_adc, chg_temp_event_check,
+fg_read_soc, health, off_backlight, present, status, talk_gsm, talk_wcdma,
+technology, temp, type, uevent, voltage_max_design, voltage_min_design,
+voltage_now, vt_call. auth_battery/batt_reset_soc/fg_reset_soc okuması boş;
+yazılmadı. current_now ve wireless sınıfı yok.
+Status Charging, health Good, present 1, technology Li-ion. İlk temp=230
+(23°C), sonraki USB koşusu=310. Design voltaj 4300/2800 yayınlanması µV
+standardıyla uyumsuz görünür; voltage_now yaklaşık 4,3 milyon µV.
+
+`system/core/healthd/BatteryMonitor.cpp:659,667,682` yolları keşfeder;
+`:209` capacity okur, voltajı /1000 ile mV yapar. `healthd.cpp:250` power_supply
+uevent'inde günceller. `:287` CLOCK_BOOTTIME_ALARM timerfd ister; kernel
+`fs/timerfd.c:262` yalnız CLOCK_MONOTONIC/REALTIME kabul eder. CONFIG_TIMERFD=y
+yeterli değil; wakealarm_init hatası bu eksikle açıklanır, SOC hesabı değildir.
+Kaynak varsayılanı QCOM_HARDWARE altında fast=600 sn, slow=−1; diğer dalda
+60/600 sn. Kurulu healthd hash'i yerel çıktıdan farklı, kurulu periyot kesin
+değil. Başarısız timerfd yüzünden periodic alarm kurulamaz; kernel uevent ve
+ayrı Android alarm yolu ayrıca mevcut.
+
+### Register yorumu ve hipotezler
+
+Veri sayfası: https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf
+
+VCELL 78,125 µV/bit; sürücü düşük dört biti atıp 1250 µV çarpıyor, çözünürlük
+azalır. CONFIG üst bayt RCOMP, alt bayt kontrol/uyarı. CRATE işaretli değer
+×0,208 %/saat; akım değil. SOC veri sayfasında word/256. Örnek 0xb7c2 ile
+%183,76 çıkar; sürücünün /512 dalı ham %91,87, ayarlı %92 verir. Özel model
+ölçeklemesi bilinmeden /256'ya geçmek doğru değil, %100'e kenetleyebilir.
+MODEL TABLE çözülmedi. STATUS=0x01ff içindeki 0x0100 reset indicator ile
+uyumlu; başlangıçtan beri set kalması yeni reset zamanını göstermez.
+Ayrılmış bitler yorumlanmadı.
+
+| Hipotez | Durum |
+| --- | --- |
+| RCOMP/model | Olası: sabit model/ölçek farkı var, yük/dinlenme kanıtı yok. |
+| Ölçekleme/düzeltme | Yol doğrulandı, kalibrasyon yanlışlığı kanıtlanmadı. Full/99 kuralı 99↔100'ü açıklar; %15→60'ı açıklamaz. I2C hata kusuru ayrı aday. |
+| Resume/I2C/reset | Resume quick-start yapmaz. Olay anına bağlanan I2C hata/reset yok; düşük yüzde sıçraması yakalanmadı. |
+| FSA/kaçak şarj | TEST EDİLEMEDİ: USB takılı; fiziksel kaçak/uyku akımı bu düğümlerden ölçülemez. |
+| Gerçek tüketim | Kanıtlı katkı: BT CPU döngüsü, bluesleep/msm_serial_hs_dma uyanık tutma kayıtları. Korunan OC/dokunmatik katkısının miktarı ölçülmedi. |
+
+Son USB koşusu 187 sn, 7 örnek: %99→100, 4,303750–4,343750 V, 31°C,
+ekran açık, usb_online=1, current_now=NA. %15→%40–60 olayı yok; deşarj/uyku
+akımı hesaplanamaz. Betik wakelock almadan çalıştı. Son kontrol ROM'da awk
+olmadığını gösterdi: önceki koşuda CSV/tam dmesg var, artımlı events dosyası
+boştu. Ayrıştırıcı ek bağımlılık gerektirmeyen shell koduna dönüştürüldü;
+önceki ham dmesg korunuyor. Son betik cihazda sınandı: iki örnek arası 30 sn,
+iki olay grubu, toplam 524 eşsiz olay satırı; ikinci gruptaki kernel zamanları
+ilk gruptan yeni. Wakelock alınmadı; USB takılı olduğundan deşarj testi değil.
+
+### Kernel önerileri — uygulanmadı; kullanıcı kararı gerekli
+
+1. `fuelgauge_max17048.c:182`: ret==2 denetimi, hatayı get_soc/get_vcell'e
+   taşıma ve son geçerli değer/hata sayacı. Risk: uzun arızada bayat yüzde;
+   yaş/hata görünür olmalı. Somut kod kusuru, olayın kök nedeni henüz değil.
+2. USB'siz sıçrama/model belgesi sonrasında `board-kyle.c:808,843` model/RCOMP
+   değerlendirmesi. Şimdi /512→/256 veya tahmini RCOMP değişikliği önerilmiyor.
+3. Timerfd alarm-clock desteği ayrı kernel uyumluluk çalışması; yalnız config
+   değişikliği yetmez, yüzde kalibrasyonu gibi sunulmamalı.
+
+Dokunmatik no-sleep, 1360 MHz, Melfas/early-suspend değişmedi. Üç korunan
+kaynak hash'i PORTING_NOTES ile aynı. Derleme kernelindeki önceden mevcut
+board/ath6kl/SELinux değişikliklerine dokunulmadı.
+
+## Kayıtlar, geri alma, sonraki fiziksel koşu
+
+Host özel kayıtları `/tmp/opencode/s7560-followup-20261217` altında.
+Cihaz araçları/kayıtları `/data/local/tmp/kyvalidation-20261217` ve
+`/data/local/tmp/batlog-usb-followup-20261217` altında. Süreç yenileme ve
+draw-defer denemesi mevcut rollback'e kaydedildi. Draw-defer ilk değere döndü,
+governor ondemand, render_dirty_regions true. Geri alma:
+`sh /data/local/tmp/kyvalidation-20261217/rollback.sh`.
+Önceki Camera2 denemelerinde üst üste mount var; eski rollback tüm katmanları
+kaldırmayı garanti etmiyor. Geçici mount'lar normal reboot'ta kaybolur;
+kullanıcı hazır olmadan reboot yapılmadı. Bu devamda PC BT ayarı değişmedi.
+
+USB'siz koşu şimdi başlatılmadı. Araç `device/samsung/kylessopen/tools/batlog.sh`
+ürüne kurulmaz. Sleep wakelock almaz; awake kontrolü en çok 30 dk tutar.
+30 sn aralığa toplama süresi dahil; suspend boşluğu beklenen davranıştır.
+
+1. Betiği `/data/local/tmp/batlog.sh` yoluna gönder. Yeni çıktı diziniyle
+   `nohup setsid sh /data/local/tmp/batlog.sh sleep <dizin> 14400` başlat;
+   PID ve ilk CSV satırını doğrula, çıktıları özel dosyaya yönlendir.
+2. USB'yi çıkar; normal kullanımda %15–20'ye yaklaş, şarj bağlama.
+3. Kilitle, 30 dk bekle; açıp yüzdeyi gözle, 1 dk bekle, USB'yi bağla.
+4. `<dizin>/STOP` oluştur; süreç bitince dizini çek. usb_online=0 bölümü analiz edilir.
+5. Benzer seviyede ayrı `awake` 1800 sn koşusu; USB çıkar, ekran kapalı 20 dk
+   bekle, sonra bağlayıp çek. Bu bilinçli uyanık kontroldür, normal uyku değil.
+
+## /system bütçesi ve yeni build kontrolü
+
+Yeni blob/modül/APK eklenmedi. Tanı araçları ve raporlar /system'e kurulmaz:
+ek kurulu dosya yükü **0 bayt**. 0008 mevcut logd'yi, 0009 libstagefright'ı
+değiştirir. Derleme olmadığı için binary boyut farkı **ölçülemedi**, 0 kabul
+edilmemeli. Son image sınırı 1.153.433.600 bayt; ext4 blok/boş blok ölçmeden
+sığdı denmez. Aşarsa optional uygulamaların ölçülmüş boyutlarına bakılmalı;
+aktif sürücü/modül çıkarılmamalı.
+
+Yeni build: vold provenance; mountsuz RIL+SIM; iki JPEG, kısa/uzun MP4 ve stop;
+BT otomatik ON, gerçek keşif/eşleştirme, üç kapat/aç ve boşta CPU/Looper;
+logd kernel okuyucu açık test; aynı launcher/Ayarlar kare ölçümü; Wi-Fi/microSD;
+duyulabilir zil/kulaklık; normal PIN kilitle/aç; USB'siz batarya.
+Şifreleme test edilmez. Aşama 3 kararlılık kullanıcıya sorulmadan başlatılmaz.
