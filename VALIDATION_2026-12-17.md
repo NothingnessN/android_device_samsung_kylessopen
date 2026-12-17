@@ -285,3 +285,24 @@ ayrı kullanıcı kararı gerektirir; dokunmatik/OC/Kconfig/defconfig korunmuşt
 Yeni tanı dosyaları cihaz defterine, özellik geri yükleme rollback.sh'ye eklendi.
 Önceki bind mount'lar ve logd.klogd=false hâlâ geçici; katmanlı kamera mount
 uyarısı geçerlidir. Yeni kalıcı /system dosyası eklenmedi, boyut farkı ölçülmedi.
+
+### Tamamlanan 30 dk Wi-Fi koşusu
+
+**DOĞRULANDI — mevcut kurulu modüllerle sınırlı koşu:** wlan0'a bağlanan
+ping/HTTPS testi 1815,3 sn sürdü. 73 turda 730 ping gönderildi, 723 yanıt alındı;
+7 kayıp, **%0,959**. 73 HTTPS isteğinin tamamı HTTP 200 verdi; host zaman aşımı
+yok, 146 komutun tamamı exit=0. En büyük ping gecikmesi 984,204 ms; tur
+ortalamalarının basit ortalaması 45,246 ms (tek tek paketlerin ağırlıklı
+ortalaması değildir). Kayıpsız veya gecikmesiz Wi-Fi iddiası yok.
+
+Test USB bağlıyken ve BT/UI denemeleriyle eşzamanlı yürüdü; izole RF veya
+USB'siz uyku testi değildir. Yeni kernel/modül kurulmadı. Son kernel halkasında
+ath6kl hata/crash/assert, BUG/Oops/panic veya disconnect eşleşmesi görülmedi.
+`WMI_PSTREAM_TIMEOUT_EVENTID` kayıtları var; tek başına firmware çökmesi değildir.
+Ancak dmesg halkası döndü: son döküm yalnız son yaklaşık 729,5 sn'yi içeriyor;
+koşunun tamamına ait kesintisiz kernel logu yok. Ağ komutları tüm koşuda
+tamamlandı; erken kernel olaylarının yokluğu bu iki dökümle kanıtlanamaz.
+
+Son ek BT kapatma denemesi enabled=false fakat state=15/BLE_ON'da kaldı ve
+UART/bluesleep etkin görünüyordu. Bu tam donanım OFF ölçümü değildir; OFF/ON
+batarya tüketim farkı çıkarılmadı. Ardından BT state=12/ON geri doğrulandı.
