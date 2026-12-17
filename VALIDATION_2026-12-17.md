@@ -473,8 +473,7 @@ restored to its original `0` value.
 | Game crashes / BT spin | No ANR, fatal exception, game crash, or prior `HeadsetStateMac`/`epoll_pwait EINVAL` signature in the captured logcat. This is a bounded capture, not proof the issues cannot recur | **GEÇİCİ DOĞRULANDI** | `logcat-game.txt`, `top-game-initial.txt` |
 | zcache kernel warnings | 23 `WARNING:` entries clustered around kernel uptime 78–79 min, including `zbud_data`, `zcache_pampd_create`, eviction/free paths; no OOM/panic was found in this capture. UP `spin_is_locked()` reports false when `CONFIG_DEBUG_SPINLOCK` is off, so `ASSERT_SPINLOCK` warnings here do not by themselves prove an unlocked/corrupt lock. No kernel action taken | **GEÇİCİ DOĞRULANDI** | `dmesg-game.txt`; `drivers/staging/zcache/{zcache-main.c,tmem.h}`, `include/linux/spinlock_up.h` |
 | HWC | `debug.kyle.hwc=0`; 45 eligible attempts, 0 CPU copies, 45 lost frames in the cumulative counter. Left disabled/default-off; the CPU-copy experiment remains rejected | **DOĞRULANDI** | `surfaceflinger-game.txt`, later SurfaceFlinger snapshot, `HWC_DESIGN.md` |
-| Animation scale | Original effective window/transition defaults 1.0×; matched A/B/A `am start -W` medians: A1 674 ms → B 758 ms → A2 685 ms. The B run is slower, not a win; retain 0.5× only as the user's visual preference, not as a performance fix | **GEÇİCİ DOĞRULANDI** | `animation-ababa-cycles.txt` |
-| Animation frame summary | 1.0× first run: 84/105 janky (80.0%), p90 89 ms; 0.5× run: 84/110 janky (76.4%), p90 85 ms. Small, noisy and not enough to offset the slower B launch median; needs repeat with longer controlled interaction | **GEÇİCİ DOĞRULANDI** | `animation-baseline-settings-gfxinfo.txt`, `animation-half-settings-gfxinfo.txt` |
+| Animation scale | `am start -W` A/B/A and its paired gfxinfo summaries were **invalid for judging animation smoothness** and are withdrawn; 0.5× remains the user's preference | **TEST EDİLMEDİ** | `animation-ababa-cycles.txt` (invalid test, retained as audit trail) |
 | Animation settings now | Window, transition and animator duration scales are 0.5; test-only stay-awake value restored to 0. No reboot required | **DOĞRULANDI** | live `settings get global` |
 
 ### Source-only tuning assessment
@@ -513,3 +512,216 @@ Next performance work should capture repeatable launcher/QS and app-transition
 framestats under a fixed interaction script and compare the same scene before
 and after one reversible change. Do not infer smoothness from the game's
 subjective first lap or from `am start -W` alone.
+
+## 2026-12-17 performance follow-up: corrected 1380 MHz baseline
+
+The user changed the active server source ceiling to 1380 MHz. The installed
+handset independently reports `scaling_max_freq=1380000`; all measurements in
+this section use that runtime ceiling. The changes in
+`/home/nothingnessn/kylessopen-cm13/device/samsung/kylessopen/cm.mk`,
+`libaudio/HardwarePinSwitching.c`, and the product overlay predated this work
+and were left untouched. Raw device captures remain outside Git in
+`/home/nothingnessn/ky-evidence/`.
+
+### Corrected earlier animation claim
+
+`am start -W` reports activity start/resume timing; it does not measure frame
+pacing. Withdraw the earlier “0.5x has no launch-time gain” conclusion and the
+paired, unstructured gfxinfo comparison. No 0.5x performance conclusion is
+made. The user's chosen 0.5x window, transition, and animator scales remain
+active. No animation setting was packaged as a performance fix.
+
+### Launcher and Quick Settings baseline with black wallpaper
+
+The earlier report recorded a wallpaper-present 120-frame run at median 85.67
+ms and p90 98.71 ms. The retained `runtime3-framestats.txt` file separately
+parses to 114 valid rows at p50/p90/p99 95.42/108.86/128.52 ms, so those are
+not the same capture. Both precede the 1380 MHz ceiling and use different
+interaction runs. The new black-wallpaper run has 120 valid Trebuchet
+frame-stat records at 1380 MHz: median 84.21 ms, p90 95.04 ms, p99 106.26 ms.
+Summary counters for the run were 564 rendered, 560 janky, 424
+missed-vsync, 308 slow-UI-thread, 8 slow-bitmap-upload and 541 slow-draw-command
+frames. The small numeric difference is not an apples-to-apples wallpaper
+effect; the user's visual observation was no visible change. Do not repeat the
+wallpaper experiment and leave the black wallpaper choice to the user.
+
+Quick Settings was confirmed open by a UI hierarchy containing
+`com.android.systemui:id/quick_settings_container` and the notification panel.
+SystemUI `dumpsys gfxinfo` returned **0 frames** and SurfaceFlinger returned no
+StatusBar layer latency samples, despite the visible panel. Trebuchet supplied
+the 120 valid frames above. Treat SystemUI frame pacing as unavailable from
+these capture interfaces, not as zero-cost rendering.
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| Wallpaper-present vs black-wallpaper launcher | Prior report 85.67/98.71 ms p50/p90 → 84.21/95.04/106.26 ms p50/p90/p99; raw prior file separately parses 95.42/108.86/128.52 ms. Runs differ in CPU ceiling and interaction; no attributable gain | **GEÇİCİ DOĞRULANDI** | prior validation § “Akıcılık”; `runtime3-framestats.txt`; `qs-black-launcher-gfxinfo-1380.txt` | Wallpaper is user-controlled; no change by agent |
+| QS/SystemUI gfxinfo | No valid SystemUI frame sample → 0 gfxinfo frames; QS hierarchy confirms panel opened | **TEST EDİLMEDİ** | `qs-black-systemui-gfxinfo-1380.txt`; `qs-open-ui-1380.xml` | None |
+| Launcher black-wallpaper run | 120 valid frames; p50/p90/p99 84.21/95.04/106.26 ms | **GEÇİCİ DOĞRULANDI** | `qs-black-launcher-gfxinfo-1380.txt` | No tuning changed |
+| UI-thread CPU during QS/launcher gestures | SystemUI main 13.3% average / 43.1% peak one-second interval; Trebuchet main 3.3% / 6.5%; Trebuchet RenderThread 4.6% / 9.6%; SurfaceFlinger main 1.7% / 4.7% | **GEÇİCİ DOĞRULANDI** | `qs-black-thread-counters-1380.txt` | None |
+
+The Android `top` on this build accepts `-H` but not the older `-t -n -d`
+syntax. Per-thread `/proc/<pid>/task/*/{stat,comm}` deltas were used instead.
+None of the sampled SystemUI, Trebuchet, RenderThread, or SurfaceFlinger
+threads approached 100% for a one-second sample; the capture does not prove a
+single-thread CPU ceiling. The render work is still slow: launcher p90 is about
+95 ms and slow issue-draw-command counters are high.
+
+### Hardware acceleration and renderer path
+
+Source manifests enable `android:hardwareAccelerated` for SystemUI,
+Trebuchet, and Settings; the running StatusBar window also carries
+`FLAG_HARDWARE_ACCELERATED`. `debug.hwui.renderer` and
+`ro.config.disable_hw_accel` are empty, and the latter has no consumer in this
+CM13 source. Trebuchet and Settings map `libhwui.so`,
+`/system/lib/egl/libEGL_adreno200.so`, and
+`/system/lib/egl/libGLESv2_adreno200.so`; HWUI cache state is present in their
+gfxinfo reports. Their GPU-backed HWUI path is **DOĞRULANDI**. SystemUI maps
+`libhwui.so` and the system EGL wrapper but no Adreno vendor EGL/GLES library;
+gfxinfo reports zero frames/caches for its visible StatusBar. The manifest and
+window request hardware acceleration, but the actual SystemUI draw backend is
+not proven. Software fallback remains a hypothesis, not a confirmed finding.
+
+While Quick Settings was expanded, SystemUI mapped `libEGL.so`,
+`libGLES_trace.so`, GLES wrappers, and `libhwui.so`, but no Adreno vendor EGL or
+GLES library. Its gfxinfo counters still remained zero. This leaves SystemUI's
+draw backend unresolved; the capture alone does not prove software-canvas
+fallback. No renderer property was changed.
+
+The requested properties are not all live runtime controls. CM13 source reads
+the cache and pixel-buffer `ro.hwui.*` values while creating the HWUI caches;
+changing them needs a boot-time property change and renderer recreation. The
+active build has none of them set. Runtime gfxinfo reports the defaults:
+texture cache 24 MiB, layer cache 16 MiB, path cache 4 MiB, and text drop-shadow
+cache 2 MiB. Adreno 200's reported GLES extension list has no pixel-buffer
+object extension, and `Caches.cpp` enables PBOs only when that extension is
+present, so `ro.hwui.use_gpu_pixel_buffers` cannot enable PBOs on this path.
+There was no safe live A/B/A for these read-only properties; no reboot, build,
+or system-property override was attempted.
+
+`debug.hwui.render_dirty_regions` is read when HWUI constructs its EGL manager.
+With Trebuchet restarted for each leg, true/false/true gave p90 97/97/97 ms,
+janky 100/99.81/100%, missed-vsync 374/376/380, slow issue-draw 494/482/496,
+and bitmap uploads 5/10/6. This is no repeatable gain; the property is left at
+empty/default (which evaluates to `true`). The A/B/A capture is `hwui-dirty-ababa.txt` and
+the three `hwui-dirty-*-gfxinfo.txt` files.
+
+Settings scrolling produced only 31 valid recent framestats rows (the ring's
+captured sample was shorter than 120): p50/p90/p99 41.32/47.57/223.41 ms;
+summary counters over the longer run were 734 rendered, 715 janky, 348
+missed-vsync, 507 slow-UI, 6 bitmap-upload, and 640 slow-draw-command frames.
+This is not an isolated shadow/elevation A/B. The visible Settings and QS trees
+contain elevation/shadow-capable surfaces, but no safe per-view runtime switch
+isolates their cost. **TEST EDİLMEDİ** for shadow-specific cost.
+
+| Experiment | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| HWUI dirty-region preservation | true→false→true: p90 97→97→97 ms; draw counters 494→482→496 | **GEÇİCİ DOĞRULANDI** | `hwui-dirty-ababa.txt` | Empty/default restored (effective true) |
+| HWUI cache-size/PBO properties | unset/default → no live change; defaults 24/16/4/2 MiB and PBO unsupported by reported extension set | **SADECE KAYNAKTA** | CM13 `frameworks/base/libs/hwui/{Properties.h,Caches.cpp,TextureCache.cpp,LayerCache.cpp,PathCache.cpp,TextDropShadowCache.cpp}`; current gfxinfo captures | No change made |
+| Settings shadow/elevation | no isolated A/B available; 31 valid rows and 734 cumulative rendered frames | **TEST EDİLMEDİ** | `settings-shadow-observation-1380-gfxinfo.txt`, `settings-ui-hierarchy-1380.xml` | None |
+
+### Kernel time, zcache, and GPU clock source
+
+There was no Asphalt process in the 1380 MHz QS capture; its game-scene CPU
+split was therefore **TEST EDİLMEDİ** in this baseline. The contemporaneous
+launcher/QS thread measurements above are the available CPU evidence. The
+current boot has `CONFIG_ZCACHE=y`, `CONFIG_CLEANCACHE=y`, and `CONFIG_ZRAM=y`
+in `/proc/config.gz`; the command line has neither `nocleancache` nor `zcache`,
+`/sys/module/zcache` and its parameters are absent, and no zcache runtime
+control exists in the built-in source. The source sets `zcache_enabled=1` and
+`use_cleancache=1`; `nocleancache` is an `__setup` boot argument, not a
+`module_param` or sysfs control. Runtime A/B/A is unavailable. The current
+capture has 72 KiB zram swap use and no zcache warning in this boot's dmesg;
+the earlier boot's zbud warnings do not establish a current frame-time cause.
+An optional `nocleancache` boot-argument comparison can be proposed for a
+separately authorized boot-image test; it was not applied.
+
+GPU source review explains why requested clocks stayed at 245.76 MHz. The
+MSM7x27A board platform data exposes only 245.76, 200, and 100 MHz GPU OPPs.
+KGSL rounds each platform OPP and its `max_gpuclk` control chooses only among
+those entries; the clock is an `FS_GFX3D` PCOM-managed clock, not the CPU's
+PLL4/ACPU divider. `pc_clk_round_rate()` returns the request without a local
+divider table, then `pc_clk_set_rate()` sends `PCOM_CLKCTL_RPC_SET_RATE` to the
+remote firmware, which may round it. The local source defines no 250/300 MHz
+GPU OPP or validated voltage/PLL change. The live `gpuclk` and `max_gpuclk`
+both read 245760000 Hz. This is why a userspace request cannot create a new
+frequency step; no GPU overclock was applied.
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| zcache runtime disable | enabled by built-in defaults → no runtime interface; `nocleancache` is boot-only | **SADECE KAYNAKTA** | `zcache-runtime-1380.txt`; `drivers/staging/zcache/zcache-main.c` | No runtime change |
+| zcache effect on Asphalt frame time | no 1380 MHz game process → no game A/B/A | **TEST EDİLMEDİ** | `zcache-runtime-1380.txt` | No game scene launched |
+| GPU clock | 245.76 MHz readback → unchanged; source exposes 245.76/200/100 MHz and PCOM clock control | **DOĞRULANDI** | `game-live-knobs.txt`; `devices-msm7x27a.c`, `kgsl_pwrctrl.c`, `clock-pcom.c` | No change made |
+| 1380 MHz GPU readback | 245.76 MHz `gpuclk` and `max_gpuclk` → same with CPU max 1380 MHz | **DOĞRULANDI** | `gpu-clock-1380.txt` | No change made |
+| Kernel threads during expanded QS | kswapd0/kgsl-3d0/mmcqd0/mmcqd1 each 0 CPU ticks over 5 s; system time 30/507 ticks (5.9%) | **GEÇİCİ DOĞRULANDI** | `kernel-thread-delta-qs-1380.txt` | No change made |
+
+### Scheduler and I/O A/B/A results
+
+Each A/B/A kept the 1380 MHz maximum, `ondemand`, 0.5x animation scale, and
+the same warmed launcher horizontal-swipe script. No trial was retained.
+
+| Setting | Before → B → after (numbers) | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| ondemand `up_threshold` | 90→80→90; p90 101/97/97 ms, janky 99.11/100/100%; no repeatable gain | **GEÇİCİ DOĞRULANDI** | `ondemand-upthreshold-ababa.txt` | 90 restored |
+| `sampling_rate` | 25,000→10,000→25,000 µs; p90 97/97/97 ms; missed-vsync 336/351/354 | **GEÇİCİ DOĞRULANDI** | `sampling-rate-ababa.txt` | 25,000 restored |
+| `sampling_down_factor` | 4→2→4; p90 97/97/97 ms; B p95 105 vs A1/A2 101 ms | **GEÇİCİ DOĞRULANDI** | `sampling-down-factor-ababa.txt` | 4 restored |
+| `io_is_busy` | 1→0→1; p90 97/97/97 ms; B uploads 22 vs A1/A2 7/4 and p95 105 ms | **GEÇİCİ DOĞRULANDI** | `io-busy-ababa.txt` | 1 restored |
+| mmcblk0 scheduler | zen→deadline→zen; p90 97/97/97 ms | **GEÇİCİ DOĞRULANDI** | `io-scheduler-valid-ababa.txt` | zen restored; mmcblk1 remained zen |
+| read-ahead | 128→256→128 KiB on both mmc devices; p90 97/97/97 ms | **GEÇİCİ DOĞRULANDI** | `readahead-ababa.txt` | 128 restored |
+| touch CPU boost | no `/sys/module/cpu_boost`, boostpulse, or touch-boost node found | **TEST EDİLMEDİ** | sysfs inventory in session record | No change |
+| scheduler/RenderThread priority | QS samples show SF <5%, Trebuchet RenderThread peak <10%, SystemUI main peak 43%; no sustained saturated thread | **TEST EDİLMEDİ** | `qs-black-thread-counters-1380.txt` | No nice/chrt change |
+
+### Persistent state and packaging decision
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| CPU baseline | source/device max 1360→1380 MHz user change; runtime max 1,380,000 kHz | **DOĞRULANDI** | `baseline-1380-state.txt`; hashes in `PORTING_NOTES.md` | User-controlled protected setting |
+| Animation scale | user preference 0.5x → remains 0.5x; no performance claim | **DOĞRULANDI** | live Settings Global values | Set all three Global scales to 1.0 if desired |
+| Email / Exchange | enabled→`disabled-user` for user 0 | **DOĞRULANDI** | `pm list packages -d` device check | `pm enable --user 0 com.android.email`; `pm enable --user 0 com.android.exchange` |
+| Other packages | unchanged; no other app/service disabled | **DOĞRULANDI** | device package state | None |
+| perf tuning ZIP | no winning tuning values → no tuning/rollback ZIP created | **TEST EDİLMEDİ** | all A/B/A tables above | No tuning ZIP to install |
+
+There is no winning runtime tuning to package. The persistent `pm disable-user`
+choices are separate from init.d and are reversible with the commands above.
+No test-only governor, scheduler, read-ahead, `io_is_busy`,
+`sampling_down_factor`, or dirty-region value remains active; `up_threshold=90`,
+`sampling_rate=25000`, `sampling_down_factor=4`, `io_is_busy=1`, mmcblk0/mmcblk1
+scheduler `zen`, and read-ahead 128 KiB were verified after the trials.
+
+## USB debugging follow-up prepared (not installed)
+
+CM13 `SystemServer.java` starts `UsbService` only if PackageManager reports
+`android.hardware.usb.host` or `android.hardware.usb.accessory` at lines
+873–878. The running image has neither feature and has no
+`/system/etc/permissions/android.hardware.usb.accessory.xml`; its `usb`
+Binder service is absent. The proposed device fix adds a minimal accessory
+feature XML through `device.mk`, allowing SystemServer to publish `UsbService`
+on the next image boot. This also advertises accessory-mode support to
+PackageManager and can make accessory-aware apps available. It does not add a
+USB accessory HAL or guarantee that physical accessory sessions work. It may
+change USB service initialization and broadcasts, so verify ADB, MTP/PTP, USB
+state, and normal device boot after a future authorized install.
+
+The clear-authorizations callback in Settings dereferences both the Binder
+service and `IUsbManager` without null checks. A separate source patch now logs
+and exits if either is absent; this prevents the Settings crash but cannot
+restore RSA authorization prompts while `UsbService` is absent. The patch
+passes `patch --dry-run` against the read-only CM13 source. The product XML and
+TWRP packages are prepared, but no source under `/srv/android/cm13` was edited,
+no package or ZIP was flashed, and no reboot occurred.
+
+The install and rollback TWRP ZIPs are in
+`/tmp/opencode/kylessopen-usb-accessory-artifacts/`; both pass `unzip -t` and
+their updater scripts begin with `ui_print("NothingnessN");`. The install
+asserts `ro.product.device=kylessopen`, mounts the verified current system
+partition `/dev/block/mmcblk0p16`, installs the XML as root:root 0644 with
+`system_file` label, and unmounts. The rollback removes the XML; the current
+running image was checked and the target file is absent. ZIP hashes are in the
+artifact directory's `SHA256SUMS`. `device.mk` packaging takes effect only in a
+future product build. Applying either ZIP requires a TWRP write/reboot and was
+not done.
+
+| Item | Before → prepared | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| USB accessory feature | no feature XML / no USB Binder service → device.mk copy rule, XML, install and rollback ZIP prepared | **SADECE KAYNAKTA** | `device/samsung/kylessopen/device.mk`; `configs/permissions/android.hardware.usb.accessory.xml`; `/tmp/opencode/kylessopen-usb-accessory-artifacts/` | Rollback ZIP deletes the XML |
+| Settings clear-key null guard | unguarded service dereference → patch checks Binder and interface for null | **SADECE KAYNAKTA** | `device/samsung/kylessopen/patches/frameworks-base-usb-debugging-service-null-guard.patch` | Do not apply until rebuilding Settings |
+| USB feature runtime | feature absent → no install/reboot; behavior unchanged | **TEST EDİLMEDİ** | `usb-service-runtime-1380.txt` | Nothing installed |

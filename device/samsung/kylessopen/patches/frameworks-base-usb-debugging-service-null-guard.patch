@@ -1,0 +1,21 @@
+--- a/packages/apps/Settings/src/com/android/settings/DevelopmentSettings.java
++++ b/packages/apps/Settings/src/com/android/settings/DevelopmentSettings.java
+@@ -2255,8 +2255,16 @@
+             if (which == DialogInterface.BUTTON_POSITIVE) {
+                 try {
+                     IBinder b = ServiceManager.getService(Context.USB_SERVICE);
+-                    IUsbManager service = IUsbManager.Stub.asInterface(b);
+-                    service.clearUsbDebuggingKeys();
++                    if (b == null) {
++                        Log.w(TAG, "USB service unavailable; cannot clear ADB keys");
++                    } else {
++                        IUsbManager service = IUsbManager.Stub.asInterface(b);
++                        if (service == null) {
++                            Log.w(TAG, "USB manager unavailable; cannot clear ADB keys");
++                        } else {
++                            service.clearUsbDebuggingKeys();
++                        }
++                    }
+                 } catch (RemoteException e) {
+                     Log.e(TAG, "Unable to clear adb keys", e);
+                 }

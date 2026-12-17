@@ -29,16 +29,25 @@ Paths in the recon below are relative to `~/kylessopen-s7560` unless stated othe
 ### User changes, must be preserved
 
 - **Touch no-sleep:** `KarmaKernel/drivers/input/touchscreen/melfas_ts.c` registers `melfas_ts_early_suspend()` and `melfas_ts_late_resume()`. On the enabled `CONFIG_HAS_EARLYSUSPEND` path these callbacks log and leave the Melfas controller and IRQ active when the screen blanks and wakes. The separate power-cycle recovery and GPIO handling in this driver are also part of the baseline. Keep the Kyle Melfas and early-suspend config selections intact when changing the defconfig.
-- **1360 MHz overclock:** `KarmaKernel/arch/arm/mach-msm/acpuclock-7201.c:234` has the `1360000` kHz PLL4 entry in the GSM kylessopen clock table. `KarmaKernel/arch/arm/mach-msm/Kconfig:1429` defaults `MSM_CPU_FREQ_MAX` to `1360000` when its min/max option is enabled; that option is off in `karma_defconfig`, so the clock-table change matters independently. The overclock and touch changes were committed by the user in `890f44ee` before the Stage 2 copy.
+- **1380 MHz CPU maximum (current protected user change):** the active `/srv/android/cm13/kernel/samsung/kylessopen/arch/arm/mach-msm/acpuclock-7201.c:234` GSM kylessopen PLL4 entry is `1380000` kHz, and its `Kconfig:1429` `MSM_CPU_FREQ_MAX` default is also `1380000`. The running handset reports `scaling_max_freq=1380000` and exposes `1380000` in `scaling_available_frequencies`; all new performance measurements use this ceiling. The current hashes are recorded below. The archived `KarmaKernel` input and the separate local CM13 kernel copy still contain the earlier 1360000-kHz entry and are not the source of the running 1380-MHz baseline.
 
-Stage 2 copied the entire `~/kylessopen-s7560/KarmaKernel` working tree to `~/kylessopen-cm13/kernel/samsung/kylessopen/`, including its independent Git history. `cmp` and SHA-256 matched at copy time. Check the three protected source files against these hashes after **every** kernel commit or replayed patch. The defconfig hash records the starting point; required config changes belong in `karma_defconfig` and must preserve the selected Melfas and early-suspend paths.
+Stage 2 copied the entire `~/kylessopen-s7560/KarmaKernel` working tree to `~/kylessopen-cm13/kernel/samsung/kylessopen/`, including its independent Git history. `cmp` and SHA-256 matched at copy time. The table below records the current protected files in the active `/srv/android/cm13` source. The `/srv` tree is read-only for this work; compare its hashes after **every** external kernel change or replayed patch. The older copy hashes are retained as provenance in the following note. The defconfig hash records the starting point; required config changes belong in `karma_defconfig` and must preserve the selected Melfas and early-suspend paths.
 
-| Path relative to each kernel root | Matching SHA-256 |
+| Path relative to kernel root | Current `/srv/android/cm13` SHA-256 |
 | --- | --- |
 | `drivers/input/touchscreen/melfas_ts.c` | `af0cf04535d7de03f02ea54d9ab778c24ef1c416b1301c1fd39730241164da6f` |
-| `arch/arm/mach-msm/acpuclock-7201.c` | `bd64e5d55481615f86b4c17f8d41b769d39509261cb62bd5609976b336b44ed3` |
-| `arch/arm/mach-msm/Kconfig` | `3c0b03bdd3f570cd3b7088a2eb1fa4d6fadf1916dd1a411867d1f654b18f9506` |
+| `arch/arm/mach-msm/acpuclock-7201.c` | `050dc76caa746f97e258b1b1022aa9408706311bd607bbfc915937dd10749961` |
+| `arch/arm/mach-msm/Kconfig` | `b5b5b2f52822a7601145cf262279f149ad9fd7192b175febfa6a16cb08b15b6b` |
 | `arch/arm/configs/karma_defconfig` (baseline) | `94a06e0b555aef5ddd5cd90248582c605d58d807c9db8182051eeb601ce68759` |
+
+**Copy provenance:** the separate archived `~/kylessopen-s7560/KarmaKernel` and
+`~/kylessopen-cm13/kernel/samsung/kylessopen` copies still have
+`acpuclock-7201.c` SHA-256
+`bd64e5d55481615f86b4c17f8d41b769d39509261cb62bd5609976b336b44ed3` and the
+1360000-kHz entry. Their `arch/arm/mach-msm/Kconfig` SHA-256 is
+`3c0b03bdd3f570cd3b7088a2eb1fa4d6fadf1916dd1a411867d1f654b18f9506`, with a
+1360000-kHz default. They remain untouched; do not use those hashes to describe
+the running 1380-MHz kernel.
 
 ## Stage 4 graphics decision
 

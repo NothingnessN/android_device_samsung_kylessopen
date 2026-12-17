@@ -29,6 +29,7 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libstagefright/data/media_codecs_google_video.xml:system/etc/media_codecs_google_video.xml \
     device/samsung/kylessopen/configs/media_profiles.xml:system/etc/media_profiles.xml \
     frameworks/native/data/etc/android.hardware.camera.front.xml:system/etc/permissions/android.hardware.camera.front.xml \
+    device/samsung/kylessopen/configs/permissions/android.hardware.usb.accessory.xml:system/etc/permissions/android.hardware.usb.accessory.xml \
     device/samsung/kylessopen/ramdisk/init.kylessopen.rc:root/init.qcom.rc \
     device/samsung/kylessopen/ramdisk/ueventd.kylessopen.rc:root/ueventd.qcom.rc \
     device/samsung/kylessopen/ramdisk/fstab.kylessopen:root/fstab.qcom \
