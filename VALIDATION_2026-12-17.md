@@ -1130,3 +1130,214 @@ rather than packaging `bccmd`:
 | BT controller init: no PS load/115200 BCSP → minimal RAM-only BCCMD PS load + warm reset + 3 Mbaud/CRTSCTS in `libbt-vendor`, PSR as `/system/etc` data | **SADECE KAYNAKTA** (proposal, not implemented); physical result **TEST EDİLMEDİ** | CM11 reference files in `/tmp/opencode/bt-ref/`; `bt_hardware.c`, `bt_vendor_qcom.c`; `PSConfig_7820_rev26.psr` hash `783b4bac...` | TWRP rollback restores original `libbt-vendor.so` (`e966c250...`) and removes PSR; rfkill power cycle clears controller RAM; no NV/flash write |
 | BT address: empty `/data/misc/bluedroid/bdaddr` and CSR default config → diagnose `btmac` NV read, then use valid NV-derived address; fallback requires separate approval | **TEST EDİLMEDİ** (cause of empty file unknown; no address written) | `btmac/btmac.c`, `bt-files.txt`, `dumpsys-bt.txt` | Restore original `btmac`/config if changed; no NV/EFS write made |
 | `bccmd` direct reuse: CM11 binary needs absent BlueZ `libbluetooth.so`/`libbluetoothd.so` → rejected in favour of in-library bounded BCCMD PS load | **DOĞRULANDI** (missing libs) / **SADECE KAYNAKTA** (chosen alternative) | `readelf -d bt-ref/bccmd`; `find` over `/srv` vendor/out; `PORTING_NOTES.md:99-101` | Do not install BlueZ blobs; no rollback needed for rejected option |
+
+## 2026-12-18 follow-up 2: libgui artifact, mobile-data check, Bluetooth prep
+
+No reboot, flash, `/system` write, NV/PS write or kernel change was done by
+the agent. Device checks were read-only. `/srv/android/cm13` was read only;
+the user ran the approved Docker build with the bind-mount.
+
+### 1. `libgui.so` build result and stale-artifact risk
+
+The user ran the prepared Docker command. The build succeeded and replaced
+`out/target/product/kylessopen/system/lib/libgui.so` with the patched library
+(SHA-256 `4a3d921651d1e3448af983134ee53f8b0f125f2f03bd84b878ab89a3b01bc1d1`,
+size 366,440 bytes) while `/srv/android/cm13/frameworks/native/libs/gui/Surface.cpp`
+remained unmodified (SHA-256 of the file-backed source unchanged; mtime
+`2026-12-14 01:56:25`). The backed-up original is `c58686ea532ac0ff682e6941f887db1f44270e023334bb2252144a3221be065d`
+(366,440 bytes). The new library contains the guard strings
+`dequeueBuffer_DEPRECATED: dequeueBuffer failed: %d buf=%p` and the fence
+messages, and the host-side `git apply --check` for the guard patch against
+the current `/srv` `Surface.cpp` succeeds. **Label: DOĞRULANDI** for the build
+artifact and hash; on-device behavior remains **TEST EDİLMEDİ**.
+
+**Stale-artifact risk (documented).** `Surface.o` and `libgui.so` in `out/`
+are newer than the unpatched `/srv` `Surface.cpp`. A normal build without the
+bind-mount will treat the source as up to date and can reuse the patched
+`Surface.o`/`libgui.so` even though the source tree is unpatched; conversely,
+a clean build, a touched/unpatched `Surface.cpp`, or `m` after deleting the
+object will silently produce an unpatched `libgui.so`. The source tree and
+the built artifact are therefore out of sync until the patch is permanently
+applied and the object is force-rebuilt.
+
+**Permanent apply after device testing (user-run; not done here):**
+
+1. Repo: `/srv/android/cm13/frameworks/native` (its working tree currently
+   also has uncommitted `Surface.cpp` and `HWComposer.cpp` edits; keep them,
+   do not commit them as part of this patch).
+2. From that repo run:
+   `git apply --check /home/nothingnessn/kylessopen-cm13/device/samsung/kylessopen/patches/frameworks-native-surface-deprecated-dequeue-error-guard.patch`
+   and then `git apply` with the same path. The patch is incremental on the
+   current `/srv` `Surface.cpp`; if the file changed, re-check before applying.
+3. Force the affected object to rebuild:
+   `rm -f /srv/android/cm13/out/target/product/kylessopen/obj/SHARED_LIBRARIES/libgui_intermediates/Surface.o`
+   (or remove `libgui_intermediates`), then run the normal Docker command
+   `mmm frameworks/native/libs/gui -j2` **without** the bind-mount. Make will
+   recompile `Surface.o` and relink `libgui.so` from the now-patched source.
+4. Verify the rebuilt `libgui.so` hash is again
+   `4a3d9216...` (or compare the source diff and `strings` for the guard);
+   record the hash. Do not leave the bind-mount command as the only way the
+   patch is present.
+
+**Prepared TWRP ZIPs** under `/tmp/opencode/egl-fix/artifacts/`:
+
+| Package | SHA-256 | Payload verification | Script verification | Label |
+| --- | --- | --- | --- | --- |
+| `kylessopen-libgui-install.zip` | `6c7ff2e0f6b48c69e8463a031c356f49388d19bc7bcf9c52657d24ad14cfa1d4` | `libgui.so` = `4a3d9216...` (patched), 366,440 bytes, ZIP test clean | First line `ui_print("NothingnessN");`; device assert `kylessopen`; mounts `/system` ext4 `mmcblk0p16`; only `package_extract_file("libgui.so", "/system/lib/libgui.so")`; `set_metadata` uid 0 gid 0 mode 0644 selabel `u:object_r:system_file:s0`; unmounts; no `/data` mount, no delete/wipe/format/run_program | **DOĞRULANDI** (static ZIP/script audit); flash **TEST EDİLMEDİ** |
+| `kylessopen-libgui-rollback.zip` | `c597d652cd18f62a08261841581090bc946c81867eddeda0eb032850976deadd` | `libgui.so` = `c58686ea...` (exact original backup), 366,440 bytes | Same single-target script/metadata as install but with original payload | **DOĞRULANDI** (static ZIP/script audit); flash **TEST EDİLMEDİ** |
+
+Both ZIPs use the same `update-binary` already verified in the APN package
+(SHA-256 `da4f75db...`, 615,108 bytes). The install script does not touch
+`/data` or any other file; the rollback restores the exact original library.
+
+### 2. Mobile data after APN package installation
+
+The user reported installing `kylessopen-apn-data-install.zip` and that mobile
+data now works. Read-only checks confirm the installed `/system/etc/apns-conf.xml`
+on the device has SHA-256 `65575957...`, identical to the patched
+`apns-conf.fixed.xml` (the original was `4f85c0f9...`). Radio logs from the
+01:07 session show the rebuilt telephony database selecting `Vodafone Live`
+(`vflive`, APN id 1095) with empty proxy/port fields, `authtype=3`,
+`protocol=IP`, `roaming_protocol=IP`, and a successful `SETUP_DATA_CALL` with
+`status=0`, `active=2`, `ifname=rmnet0`, an IPv4 address, gateway and DNS
+servers present; `DCT` logged `onDataSetupComplete: success apn=vflive` and
+ConnectivityService registered `MOBILE[EDGE] ... CONNECTED`. Note that the
+selected default APN in the captured logs was the fixed `vflive` entry, not
+the `internet` entry. At 01:09:55 the data call was torn down with
+`reason=specificDisabled`; at 02:14 the read-only check showed
+`settings get global mobile_data` = `0`, no active default network and
+`ping` returning network unreachable. Therefore live ping/validation could not
+be repeated while the data switch is off; functional mobile data is confirmed
+by the user's working report plus the connected-call/APN evidence above
+(**DOĞRULANDI** for installation, APN content, data-call setup and user
+report; live re-validation with data enabled **TEST EDİLMEDİ**). If a
+validation-status check is wanted later, enable mobile data and rerun
+`dumpsys connectivity` / `NetworkMonitor` checks.
+
+### 3. Bluetooth preparation
+
+**(a) Proof experiment skipped and why.** The CM11 device tree at commit
+`666fc991` contains prebuilt `bccmd`, `btnvtool`, `PSConfig_7820_rev26.psr`,
+and BlueZ libraries `libbluetooth.so` (78,996 bytes), `libbluetoothd.so`
+(211,692 bytes), `libbtio.so` (13,760 bytes). It does **not** contain
+prebuilt `hciattach`, `hciconfig` or `hcitool`: those are listed as
+`PRODUCT_PACKAGES` in `kk_kylessopen.mk` (built from BlueZ source in CM11),
+and no copies exist in the local evidence, `/srv` build output, vendor tree
+or on the device. In addition, `libbluetoothd.so` and `libbtio.so` require
+`libdbus.so` and `libglib.so`, which are absent from both the CM13 device and
+`/srv` output. `bccmd` therefore cannot load (`libbluetoothd.so` dependency),
+and the reference attach/scan commands have no binaries. The manual proof
+experiment was skipped rather than pushing incomplete/risky BlueZ blobs that
+would also race Bluedroid for rfkill/`ttyHS0`. **Label: TEST EDİLMEDİ**
+(blocked: missing `hciattach`/`hciconfig`/`hcitool`, `libdbus.so`,
+`libglib.so`); the PS-missing hypothesis remains unproven until the rebuilt
+vendor library is physically tested.
+
+**(b) BD address source check.** On the live CM13 device `/proc/mounts`
+contains only `/system`, `/cache` and `/data`; there is no `/efs` or
+`/persist` mount, and `/efs`, `/persist`, `/efs/bluetooth` and
+`/efs/bluetooth/bt_addr` do not exist as paths (read-only check). The block
+devices `/dev/block/mmcblk0p19` and `/dev/block/mmcblk0p11` exist per
+`/proc/partitions`; the CM11 `ramdisk/fstab.qcom` maps `mmcblk0p19` to `/efs`
+and `mmcblk0p11` to `/persist`, while the CM13 `fstab.kylessopen` in both the
+documentation repo and `/srv` has no `efs`/`persist` mount entries. Therefore
+`/efs/bluetooth/bt_addr` cannot be read without mounting the partition; its
+existence is **TEST EDİLMEDİ** and no address was read or written. The
+current `/data/misc/bluedroid/bdaddr` exists but remains the empty file from
+the previous read-only check. If the CM11 `/efs/bluetooth/bt_addr` path is to
+be used, mounting `/efs` read-only (or reading it in recovery) is a separate
+change requiring approval; until then no reliable on-device BD address source
+is confirmed and the random/persistent-address fallback remains a separate
+decision.
+
+**(c) PSR provenance, size and licensing.** `PSConfig_7820_rev26.psr` was
+downloaded unmodified from
+`KylessPAC/android_device_samsung_kylessopen`, commit
+`666fc991859d2e119d021d88fd8454b8f4e82fcd`, path
+`prebuilt/system/etc/PSConfig_7820_rev26.psr`; it is 13,364 bytes, ASCII,
+SHA-256 `783b4bac0e63e4d945e486985f81e89cc11cf8679445adccf954c49f32e4b599`,
+identical to the earlier `kk-PSConfig.psr` copy. The file has no license
+header; its header contains CSR internal tracking text (`$Revision: #4 $`,
+built 2012-08-24, depot path) and no explicit redistribution license is
+included in the file or the CM11 device tree beyond the public GitHub
+repository. Treat it as proprietary controller configuration: **do not commit
+it to git**; it is kept only under `/tmp/opencode/bt-fix/artifacts/` and inside
+the TWRP install ZIP. **Label: DOĞRULANDI** (provenance/size/hash/content);
+license status **SADECE KAYNAKTA** (no explicit license found).
+
+**(d) Implemented source patch (not built or flashed by the agent).**
+`device/samsung/kylessopen/libbt-vendor/bt_hardware.c` now adds a bounded
+CSR BCCMD path in `libbt-vendor` using the existing BCSP engine:
+
+- Initial link remains at 115200 on `ttyHS0`; the loader parses only active
+  `&` lines from `/system/etc/PSConfig_7820_rev26.psr` (77 keys, max 64
+  words), writes each key with BCCMD `CSR_VARID_PS` (`0x7003`) and
+  `CSR_STORES_PSRAM` (`0x0008`) only, with a 1,500 ms per-key timeout and
+  non-zero status rejection. No PSROM/NV/flash store is requested.
+- After all keys succeed it sends `CSR_VARID_WARM_RESET` (`0x4002`, 800 ms
+  bound), waits 50 ms, reconfigures `ttyHS0` to `B3000000` with `CRTSCTS`
+  and even parity (matching CM11 `hciattach ... bcsp 3000000 flow`), and
+  re-establishes BCSP before exposing the HCI socket.
+- On any failure after the initial 115200 link (missing PSR logs a warning and
+  continues; malformed key, timeout, BCCMD status, warm-reset, UART or 3 Mbaud
+  BCSP failure), it logs the failing stage, closes the UART, toggles rfkill
+  off/on to clear partial controller RAM, reopens at 115200 with the original
+  odd-parity/no-flow settings, re-establishes BCSP and continues with
+  controller defaults. Only if that recovery link also fails does Bluetooth
+  serial open fail. No boot-image or `init.rc` change is made, so the
+  boot-loop risk is limited to the Bluetooth process; worst case is Bluetooth
+  failing to start until the ZIP is rolled back, not a boot loop. Runtime
+  result remains **TEST EDİLMEDİ**.
+
+**Build command to run after backing up the original (user-run):**
+
+```bash
+mkdir -p /tmp/opencode/bt-fix/backup
+cp -a /srv/android/cm13/out/target/product/kylessopen/system/lib/libbt-vendor.so \
+      /tmp/opencode/bt-fix/backup/libbt-vendor.so.orig
+sha256sum /tmp/opencode/bt-fix/backup/libbt-vendor.so.orig
+```
+
+Expected backup hash: `e966c250a3729d9a867e0308c58f8fe8f9406ac5df2e46d3e69569f51edf7556`.
+
+```bash
+docker run --rm \
+  -u "$(id -u):$(id -g)" \
+  -e HOME=/srv/android/home -e USER=builder \
+  -v /srv/android:/srv/android \
+  -v /home/nothingnessn/kylessopen-cm13/device/samsung/kylessopen/libbt-vendor/bt_hardware.c:/srv/android/cm13/device/samsung/kylessopen/libbt-vendor/bt_hardware.c:ro \
+  -w /srv/android/cm13 \
+  cm13build:14.04 bash -lc 'set -e; source build/envsetup.sh && lunch cm_kylessopen-userdebug && mmm device/samsung/kylessopen/libbt-vendor -j2'
+
+sha256sum /srv/android/cm13/out/target/product/kylessopen/system/lib/libbt-vendor.so
+```
+
+After the build, either the user or the agent runs
+`python3 /tmp/opencode/bt-fix/package_bt_zips.py /srv/android/cm13/out/target/product/kylessopen/system/lib/libbt-vendor.so`
+to create the paired install ZIP and refresh the rollback ZIP. The install
+ZIP writes only `/system/lib/libbt-vendor.so` and
+`/system/etc/PSConfig_7820_rev26.psr` (both 0644 root:root
+`u:object_r:system_file:s0`); no `/data` operation. The rollback ZIP restores
+original `libbt-vendor.so` (`e966c250...`) at the same metadata and deletes
+`/system/etc/PSConfig_7820_rev26.psr`. The rollback ZIP already exists:
+`/tmp/opencode/bt-fix/artifacts/kylessopen-libbt-vendor-rollback.zip`, SHA-256
+`55e463f4fbc4363a45196e38319e58bf16b4578c0592b1d3216c8e7cf2c49d5d` (payload
+hash verified, script audited). The install ZIP is intentionally not created
+until the new library exists. The same stale-artifact note as for `libgui`
+applies to the bind-mounted build: after testing, permanently apply
+`/tmp/opencode/bt-fix/bt_hardware.c.patch` (or copy the committed
+`libbt-vendor/bt_hardware.c` from the documentation repo) into
+`/srv/android/cm13/device/samsung/kylessopen`, remove
+`out/target/product/kylessopen/obj/SHARED_LIBRARIES/libbt-vendor_intermediates`,
+and rebuild without the bind-mount; `/srv` device source remains unpatched
+until then.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| `libgui` patched out artifact (`4a3d9216...`) with unpatched `/srv` source → force rebuild from permanently applied patch after test; stale-artifact risk documented | **DOĞRULANDI** (artifact hash); permanent-apply steps **SADECE KAYNAKTA**; device test **TEST EDİLMEDİ** | Build output above; `/srv` source mtime; patch `git apply --check`; `egl-fix/artifacts/SHA256SUMS` | Restore `libgui.so.orig` (`c58686ea...`) via rollback ZIP; revert patch and rebuild |
+| `libgui` TWRP packages: install writes only `/system/lib/libgui.so` (0644 root:root `system_file`) from `4a3d9216...`; rollback restores exact `c58686ea...` | **DOĞRULANDI** (static ZIP/script audit); flash **TEST EDİLMEDİ** | `kylessopen-libgui-{install,rollback}.zip` hashes above; updater scripts; update-binary `da4f75db...` | Rollback ZIP; no `/data` touch |
+| Mobile data: original APN/proxy state → fixed APN installed (`65575957...`), `vflive` proxy cleared, authtype 3; data call connected on rmnet0 at 01:07; user reports working | **DOĞRULANDI** (install/APN/data-call setup/user report); live check **TEST EDİLMEDİ** (mobile_data=0 at 02:14) | Device `apns-conf.xml` hash; radio/main logs 01:07–01:09; user report | `kylessopen-apn-data-rollback.zip` (`65b3048b...`) + reboot |
+| BT manual CM11 proof experiment: use `bccmd`/`hciattach`/`hcitool` + BlueZ libs in `/data/local/tmp` to isolate missing PS load → skipped (not run) | **TEST EDİLMEDİ** (blocked) | CM11 tree/kylessopen.mk; local/device/out searches; `readelf -d` on BlueZ libs; missing `libdbus.so`/`libglib.so` | No files pushed or changed; no rollback needed |
+| BD address source: `/efs/bluetooth/bt_addr` from CM11 fstab (`mmcblk0p19`) → not mounted on CM13; `/efs` path absent, file existence unknown; no address read/written | **DOĞRULANDI** (not mounted/absent path); file existence **TEST EDİLMEDİ** | `/proc/mounts`, `/proc/partitions`, live `ls` check; CM11 `ramdisk/fstab.qcom`; CM13 `fstab.kylessopen` | No change made; mount/read requires separate approval |
+| BT PSR provenance: unmodified CM11 file (13,364 bytes, `783b4bac...`) from commit `666fc991` → kept only in `/tmp/opencode/bt-fix/artifacts` and install ZIP, not committed (no explicit license) | **DOĞRULANDI** (hash/size/source); license **SADECE KAYNAKTA** | `sha256sum`, `cmp` with `kk-PSConfig.psr`, file header; `git ls-files` has no PSR | Remove artifact/install ZIP; no git history contains PSR |
+| BT vendor init: 115200-only BCSP, no PS load → bounded BCCMD PSRAM PS load + warm reset + 3 Mbaud/CRTSCTS link, fallback to 115200 defaults on any failure, RFKILL power-cycle clearing partial RAM | **SADECE KAYNAKTA**; build/runtime **TEST EDİLMEDİ** | `device/samsung/kylessopen/libbt-vendor/bt_hardware.c`; `/tmp/opencode/bt-fix/bt_hardware.c.patch`; static syntax check only | Rollback ZIP restores original `libbt-vendor.so` (`e966c250...`) and deletes PSR; rfkill power cycle clears controller RAM; no NV/flash write |

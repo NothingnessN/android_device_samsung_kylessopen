@@ -6,13 +6,23 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include "bt_hardware.h"
 #include "bt_helper.h"
 #include "ubcsp.h"
+
+#define PS_CONFIG_PATH "/system/etc/PSConfig_7820_rev26.psr"
+#define PS_CMD_TIMEOUT_MS 1500
+#define PS_RESET_TIMEOUT_MS 800
+#define CSR_VARID_PS 0x7003
+#define CSR_VARID_WARM_RESET 0x4002
+#define CSR_STORES_PSRAM 0x0008
 
 static char power_path[64];
 static int uart = -1, pair[2] = {-1, -1};
@@ -90,6 +100,257 @@ static int pump(uint8 *activity)
     return delay;
 }
 
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int configure_uart(speed_t speed, bool flow, bool even_parity)
+{
+    struct termios t;
+    if (tcgetattr(uart, &t)) return -1;
+    cfmakeraw(&t);
+    t.c_cflag &= ~(CRTSCTS | CSTOPB | PARODD);
+    t.c_cflag |= CLOCAL | CREAD | PARENB | CS8;
+    if (!even_parity) t.c_cflag |= PARODD;
+    if (flow) t.c_cflag |= CRTSCTS;
+    if (cfsetispeed(&t, speed) || cfsetospeed(&t, speed) ||
+            tcsetattr(uart, TCSANOW, &t) || tcflush(uart, TCIOFLUSH))
+        return -1;
+    return 0;
+}
+
+static bool link_establish(void)
+{
+    used = available = 0;
+    io_error = false;
+    ubcsp_initialize();
+    arm_receiver();
+    for (int i = 0; i < 4000; ++i) {
+        uint8 activity;
+        int delay = pump(&activity);
+        if (delay < 0) return false;
+        if (activity & UBCSP_PACKET_SENT) return true;
+        if (delay) usleep(1000);
+    }
+    return false;
+}
+
+static uint16 ps_seq;
+
+/* CSR BCCMD over HCI vendor command 0xfc00 on BCSP HCI channel 5. */
+static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
+        uint16 length, bool want_reply, uint16 *status_out, int timeout_ms)
+{
+    uint8 cp[256];
+    uint16 size = (length < 8) ? 9 : ((length + 1) / 2) + 5;
+    uint16 total = (size * 2) + 4;
+    if (length > 240 || total > sizeof(cp)) return -EINVAL;
+
+    memset(cp, 0, total);
+    cp[0] = 0x00;
+    cp[1] = 0xfc;
+    cp[2] = (uint8)(total - 3);
+    cp[3] = 0xc2;
+    cp[4] = command & 0xff;
+    cp[5] = command >> 8;
+    cp[6] = size & 0xff;
+    cp[7] = size >> 8;
+    cp[8] = ps_seq & 0xff;
+    cp[9] = ps_seq >> 8;
+    ps_seq++;
+    cp[10] = varid & 0xff;
+    cp[11] = varid >> 8;
+    if (length) memcpy(cp + 14, value, length);
+
+    struct ubcsp_packet packet = {
+        .channel = 5,
+        .reliable = 1,
+        .payload = cp,
+        .length = total,
+    };
+    ubcsp_send_packet(&packet);
+
+    bool sent = false;
+    int64_t deadline = now_ms() + timeout_ms;
+    while (now_ms() < deadline) {
+        uint8 activity;
+        int delay = pump(&activity);
+        if (delay < 0) return -EIO;
+        if (activity & UBCSP_PACKET_SENT) {
+            sent = true;
+            if (!want_reply) return 0;
+        }
+        if (activity & UBCSP_PACKET_RECEIVED) {
+            uint8 *p = received.payload;
+            uint16 n = received.length;
+            if (sent && n >= 13 && p[0] == 0xff && p[2] == 0xc2) {
+                uint16 status = p[11] | (p[12] << 8);
+                if (status_out) *status_out = status;
+                arm_receiver();
+                return status ? -EIO : 0;
+            }
+            arm_receiver();
+        }
+        usleep(delay > 0 ? (useconds_t)delay * 100 : 1000);
+    }
+    return -ETIMEDOUT;
+}
+
+static int psr_send_line(char *line)
+{
+    char *eq = strchr(line, '=');
+    if (!eq) return -EINVAL;
+
+    char *endp;
+    unsigned long key = strtoul(line + 1, &endp, 16);
+    if (endp == line + 1 || key > 0xffff) return -EINVAL;
+
+    uint8 data[128];
+    uint16 size = 0;
+    char *s = eq + 1;
+    for (;;) {
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s) break;
+        unsigned long word = strtoul(s, &endp, 16);
+        if (endp == s) break;
+        if (word > 0xffff || size + 2 > (uint16)sizeof(data)) return -EINVAL;
+        data[size++] = word & 0xff;
+        data[size++] = (word >> 8) & 0xff;
+        s = endp;
+    }
+    if (!size) return -EINVAL;
+
+    uint8 value[6 + sizeof(data)];
+    uint16 words = size / 2;
+    value[0] = key & 0xff;
+    value[1] = (key >> 8) & 0xff;
+    value[2] = words & 0xff;
+    value[3] = (words >> 8) & 0xff;
+    value[4] = CSR_STORES_PSRAM & 0xff;
+    value[5] = CSR_STORES_PSRAM >> 8;
+    memcpy(value + 6, data, size);
+
+    uint16 status = 0;
+    int err = bccmd_command(0x0002, CSR_VARID_PS, value, size + 6, true,
+            &status, PS_CMD_TIMEOUT_MS);
+    if (err < 0) {
+        ALOGE("PS load: key 0x%04lx failed: %s", key, strerror(-err));
+        return err;
+    }
+    if (status) {
+        ALOGE("PS load: key 0x%04lx rejected: status 0x%04x", key, status);
+        return -EIO;
+    }
+    return 0;
+}
+
+/* Returns 0 after loading all keys, 1 if the PSR file is absent, -1 on error. */
+static int load_psr(const char *path)
+{
+    static char text[16384];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGW("PS config %s unavailable (%s); continuing with defaults",
+                path, strerror(errno));
+        return 1;
+    }
+
+    ssize_t total = 0;
+    for (;;) {
+        ssize_t n = read(fd, text + total, sizeof(text) - 1 - total);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            ALOGE("PS config read failed: %s", strerror(errno));
+            close(fd);
+            return -1;
+        }
+        if (n == 0) break;
+        total += n;
+        if (total >= (ssize_t)sizeof(text) - 1) {
+            char extra;
+            if (read(fd, &extra, 1) > 0) {
+                ALOGE("PS config %s is too large", path);
+                close(fd);
+                return -1;
+            }
+            break;
+        }
+    }
+    close(fd);
+    text[total] = 0;
+
+    int count = 0;
+    char *p = text;
+    while (*p) {
+        while (*p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        char *end = strpbrk(p, "\r\n");
+        char *next;
+        if (end) {
+            *end = 0;
+            next = end + 1;
+        } else {
+            next = p + strlen(p);
+        }
+        if (*p == '&') {
+            if (psr_send_line(p) < 0) return -1;
+            count++;
+        }
+        p = next;
+    }
+    if (!count) {
+        ALOGE("PS config %s contains no active keys", path);
+        return -1;
+    }
+    ALOGI("PS load: %d keys written to controller RAM", count);
+    return 0;
+}
+
+static int ps_load_and_attach(void)
+{
+    int err = load_psr(PS_CONFIG_PATH);
+    if (err > 0) return 0;
+    if (err < 0) return -1;
+
+    uint16 status = 0;
+    err = bccmd_command(0x0002, CSR_VARID_WARM_RESET, NULL, 0, false,
+            &status, PS_RESET_TIMEOUT_MS);
+    if (err < 0) {
+        ALOGE("PS load: warm reset failed: %s", strerror(-err));
+        return -1;
+    }
+    usleep(50000);
+    if (configure_uart(B3000000, true, true)) {
+        ALOGE("PS load: cannot switch UART to 3 Mbaud with flow control: %s",
+                strerror(errno));
+        return -1;
+    }
+    if (!link_establish()) {
+        ALOGE("PS load: BCSP link at 3 Mbaud failed");
+        return -1;
+    }
+    ALOGI("PS load complete; BCSP link established at 3 Mbaud");
+    return 0;
+}
+
+static bool recover_default_115200(void)
+{
+    if (uart >= 0) close(uart);
+    uart = -1;
+    if (power_path[0]) {
+        bt_hardware_power(false);
+        usleep(100000);
+        bt_hardware_power(true);
+        usleep(200000);
+    }
+    uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (uart < 0 || configure_uart(B115200, false, false)) return false;
+    return link_establish();
+}
+
 static void *bridge(void *unused)
 {
     (void)unused;
@@ -163,31 +424,19 @@ int bt_hardware_serial(bool enable)
         return 0;
     }
     if (running) return pair[0];
-    struct termios t;
     uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    if (uart < 0 || tcgetattr(uart, &t)) goto fail;
-    cfmakeraw(&t);
-    t.c_cflag &= ~(CRTSCTS | CSTOPB);
-    t.c_cflag |= CLOCAL | CREAD | PARENB | PARODD | CS8;
-    if (cfsetospeed(&t, B115200) || tcsetattr(uart, TCSANOW, &t) ||
-            tcflush(uart, TCIOFLUSH)) goto fail;
-    io_error = false;
-    used = available = 0;
-    ubcsp_initialize();
-    arm_receiver();
-    for (int i = 0; i < 4000; ++i) {
-        uint8 activity;
-        int delay = pump(&activity);
-        if (delay < 0) break;
-        if (activity & UBCSP_PACKET_SENT) {
-            ALOGI("BCSP link established");
-            if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) ||
-                    pthread_create(&worker, NULL, bridge, NULL)) goto fail;
-            running = true;
-            return pair[0];
-        }
-        if (delay) usleep(1000);
+    if (uart < 0 || configure_uart(B115200, false, false)) goto fail;
+    if (!link_establish()) goto fail;
+    ALOGI("BCSP link established");
+    if (ps_load_and_attach() < 0) {
+        ALOGE("PS load failed; power-cycling controller and continuing with defaults at 115200");
+        if (!recover_default_115200()) goto fail;
+        ALOGI("BCSP link established (defaults)");
     }
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) ||
+            pthread_create(&worker, NULL, bridge, NULL)) goto fail;
+    running = true;
+    return pair[0];
 fail:
     ALOGE("CSR UART initialization failed");
     bt_hardware_serial(false);
