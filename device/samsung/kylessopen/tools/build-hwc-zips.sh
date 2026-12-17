@@ -39,7 +39,7 @@ assert(getprop("ro.product.device") == "kylessopen");
 ui_print("Installing GT-S7560 CPU HWC 1.0 (MDP disabled)");
 mount("ext4", "EMMC", "/dev/block/mmcblk0p16", "/system");
 package_extract_file("hwcomposer.msm7x27a.so", "/system/lib/hw/hwcomposer.msm7x27a.so");
-set_perm(0, 0, 0644, "/system/lib/hw/hwcomposer.msm7x27a.so");
+set_metadata("/system/lib/hw/hwcomposer.msm7x27a.so", "uid", 0, "gid", 0, "mode", 0644, "selabel", "u:object_r:system_file:s0");
 unmount("/system");
 ui_print("Install complete. Reboot Android, then use debug.kyle.hwc=0/1.");'
 

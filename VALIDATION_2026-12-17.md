@@ -376,6 +376,15 @@ changes. The installed-build observations remain historical and unchanged.
   rollback ZIP
   `d8bbe5e922948c705abf62d413f99afc0511d76a029df0f87c24291151f1b439`.
   The checksum file is `SHA256SUMS` in that scratch directory.
+- **VERIFIED (recovery parse failure and package fix):** the installed HWC ZIP
+  failed before making changes because its updater script called unsupported
+  `set_perm` (`unknown function "set_perm"`, updater exit 6). This recovery
+  registers `set_metadata`; the regenerated install ZIP uses it to set root
+  ownership, mode `0644`, and the system-file SELinux label. The regenerated
+  install/rollback ZIP hashes are
+  `609ec44ebc5ba91927516edf045c2ec51d1bda48e5344f219801dbe7ca46b40d` and
+  `d616381225c7c348792b745daf74987349a4c5490b9e4917f6fcd4ff7aa8ecb7`.
+  They pass ZIP integrity checks; handset installation has not been retried.
 - **NOT TESTED:** handset runtime, CPU-copy timing, the A/B/A launcher/Settings
   comparison, blank/wake, and visual regressions. No kernel source was changed
   and no full ROM/kernel baseline build was started.

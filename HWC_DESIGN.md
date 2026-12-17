@@ -43,7 +43,7 @@ This CPU path can be slower than GLES and may hold a genlock lock while copying 
 
 ## Install and runtime switch
 
-The install/rollback package builder is `device/samsung/kylessopen/tools/build-hwc-zips.sh`. Both updater scripts start with `ui_print("NothingnessN");`. Keep the ARM module and generated ZIPs in scratch storage; do not add binaries to Git.
+The install/rollback package builder is `device/samsung/kylessopen/tools/build-hwc-zips.sh`. Both updater scripts start with `ui_print("NothingnessN");`. The install script uses this recovery's registered `set_metadata` function for ownership, mode, and SELinux label. Keep the ARM module and generated ZIPs in scratch storage; do not add binaries to Git.
 
 ```sh
 adb shell setprop debug.kyle.hwc 0   # GLES passthrough
