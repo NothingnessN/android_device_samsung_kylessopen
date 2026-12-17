@@ -720,6 +720,15 @@ artifact directory's `SHA256SUMS`. `device.mk` packaging takes effect only in a
 future product build. Applying either ZIP requires a TWRP write/reboot and was
 not done.
 
+Packaging correction: the first ZIPs omitted TWRP's required
+`META-INF/com/google/android/update-binary`; `unzip -t` alone did not catch
+that. Both artifacts were rebuilt with the 615108-byte updater binary from the
+existing `kylessopen-wifi-t19.zip` package (binary SHA-256
+`da4f75db55ab60d966bb0748b019d6021ab87adcc0397891dc1c054581044640`). The
+current install/rollback ZIP hashes are recorded in `SHA256SUMS`; both
+archives now contain the binary and pass ZIP integrity checks. Neither package
+has been installed.
+
 | Item | Before → prepared | Label | Evidence | Rollback |
 | --- | --- | --- | --- | --- |
 | USB accessory feature | no feature XML / no USB Binder service → device.mk copy rule, XML, install and rollback ZIP prepared | **SADECE KAYNAKTA** | `device/samsung/kylessopen/device.mk`; `configs/permissions/android.hardware.usb.accessory.xml`; `/tmp/opencode/kylessopen-usb-accessory-artifacts/` | Rollback ZIP deletes the XML |
