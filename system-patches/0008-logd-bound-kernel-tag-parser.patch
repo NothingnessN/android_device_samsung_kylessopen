@@ -1,0 +1,158 @@
+Subject: Bound kernel tag parsing, including truncated bracketed tags
+
+SADECE KAYNAKTA: not built or tested on the handset.
+Apply in system/core.
+
+diff --git a/logd/LogKlog.cpp b/logd/LogKlog.cpp
+index d28161e5..03261b87 100644
+--- a/logd/LogKlog.cpp
++++ b/logd/LogKlog.cpp
+@@ -574,7 +574,7 @@ int LogKlog::log(const char *buf, size_t len) {
+     // Some may view the following as an ugly heuristic, the desire is to
+     // beautify the kernel logs into an Android Logging format; the goal is
+     // admirable but costly.
+-    while ((isspace(*p) || !*p) && (p < &buf[len])) {
++    while ((p < &buf[len]) && (isspace(*p) || !*p)) {
+         ++p;
+     }
+     if (p >= &buf[len]) { // timestamp, no content
+@@ -588,99 +588,103 @@ int LogKlog::log(const char *buf, size_t len) {
+         const char *bt, *et, *cp;
+ 
+         bt = p;
+-        if (!fast<strncmp>(p, "[INFO]", 6)) {
++        if (taglen >= 6 && !fast<strncmp>(p, "[INFO]", 6)) {
+             // <PRI>[<TIME>] "[INFO]"<tag> ":" message
+             bt = p + 6;
+             taglen -= 6;
+         }
+-        for(et = bt; taglen && *et && (*et != ':') && !isspace(*et); ++et, --taglen) {
+-           // skip ':' within [ ... ]
+-           if (*et == '[') {
+-               while (taglen && *et && *et != ']') {
+-                   ++et;
+-                   --taglen;
+-               }
++        for (et = bt; taglen && *et && (*et != ':') && !isspace(*et);) {
++            // skip ':' within [ ... ], including truncated kernel lines
++            if (*et == '[') {
++                while (taglen && *et && *et != ']') {
++                    ++et;
++                    --taglen;
++                }
++                if (!taglen || !*et) break;
+             }
++            ++et;
++            --taglen;
+         }
+         for(cp = et; taglen && isspace(*cp); ++cp, --taglen);
+         size_t size;
+ 
+-        if (*cp == ':') {
++        if (taglen && *cp == ':') {
+             // One Word
+             tag = bt;
+             etag = et;
+             p = cp + 1;
+         } else if (taglen) {
+             size = et - bt;
+-            if ((*bt == *cp) && fast<strncmp>(bt + 1, cp + 1, size - 1)) {
++            if (size && size <= taglen && (*bt == *cp)
++                    && fast<strncmp>(bt + 1, cp + 1, size - 1)) {
+                 // <PRI>[<TIME>] <tag>_host '<tag>.<num>' : message
+-                if (!fast<strncmp>(bt + size - 5, "_host", 5)
++                if (size >= 6 && !fast<strncmp>(bt + size - 5, "_host", 5)
+                         && !fast<strncmp>(bt + 1, cp + 1, size - 6)) {
+                     const char *b = cp;
+                     cp += size - 5;
+                     taglen -= size - 5;
+                     if (*cp == '.') {
+-                        while (--taglen && !isspace(*++cp) && (*cp != ':'));
++                        while (taglen && !isspace(*cp) && (*cp != ':')) { ++cp; --taglen; }
+                         const char *e;
+                         for(e = cp; taglen && isspace(*cp); ++cp, --taglen);
+-                        if (*cp == ':') {
++                        if (taglen && *cp == ':') {
+                             tag = b;
+                             etag = e;
+                             p = cp + 1;
+                         }
+                     }
+                 } else {
+-                    while (--taglen && !isspace(*++cp) && (*cp != ':'));
++                    while (taglen && !isspace(*cp) && (*cp != ':')) { ++cp; --taglen; }
+                     const char *e;
+                     for(e = cp; taglen && isspace(*cp); ++cp, --taglen);
+                     // Two words
+-                    if (*cp == ':') {
++                    if (taglen && *cp == ':') {
+                         tag = bt;
+                         etag = e;
+                         p = cp + 1;
+                     }
+                 }
+-            } else if (isspace(cp[size])) {
++            } else if (size < taglen && isspace(cp[size])) {
+                 cp += size;
+                 taglen -= size;
+-                while (--taglen && isspace(*++cp));
++                while (taglen && isspace(*cp)) { ++cp; --taglen; }
+                 // <PRI>[<TIME>] <tag> <tag> : message
+-                if (*cp == ':') {
++                if (taglen && *cp == ':') {
+                     tag = bt;
+                     etag = et;
+                     p = cp + 1;
+                 }
+-            } else if (cp[size] == ':') {
++            } else if (size < taglen && cp[size] == ':') {
+                 // <PRI>[<TIME>] <tag> <tag> : message
+                 tag = bt;
+                 etag = et;
+                 p = cp + size + 1;
+-            } else if ((cp[size] == '.') || isdigit(cp[size])) {
++            } else if (size < taglen && ((cp[size] == '.') || isdigit(cp[size]))) {
+                 // <PRI>[<TIME>] <tag> '<tag>.<num>' : message
+                 // <PRI>[<TIME>] <tag> '<tag><num>' : message
+                 const char *b = cp;
+                 cp += size;
+                 taglen -= size;
+-                while (--taglen && !isspace(*++cp) && (*cp != ':'));
++                while (taglen && !isspace(*cp) && (*cp != ':')) { ++cp; --taglen; }
+                 const char *e = cp;
+                 while (taglen && isspace(*cp)) {
+                     ++cp;
+                     --taglen;
+                 }
+-                if (*cp == ':') {
++                if (taglen && *cp == ':') {
+                     tag = b;
+                     etag = e;
+                     p = cp + 1;
+                 }
+             } else {
+-                while (--taglen && !isspace(*++cp) && (*cp != ':'));
++                while (taglen && !isspace(*cp) && (*cp != ':')) { ++cp; --taglen; }
+                 const char *e = cp;
+                 while (taglen && isspace(*cp)) {
+                     ++cp;
+                     --taglen;
+                 }
+                 // Two words
+-                if (*cp == ':') {
++                if (taglen && *cp == ':') {
+                     tag = bt;
+                     etag = e;
+                     p = cp + 1;
+@@ -714,7 +718,10 @@ int LogKlog::log(const char *buf, size_t len) {
+         }
+     }
+     // skip leading space
+-    while ((isspace(*p) || !*p) && (p < &buf[len])) {
++    if (p < buf || p > &buf[len]) {
++        return -EINVAL;
++    }
++    while ((p < &buf[len]) && (isspace(*p) || !*p)) {
+         ++p;
+     }
+     // truncate trailing space or nuls
