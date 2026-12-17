@@ -55,7 +55,7 @@ The property is sampled in `prepare()`; make the change while continuously rende
 
 ## Measurement plan
 
-Use the same phone, build, display state, idle procedure and scripted swipe for all runs. Collect 120 valid frames for Trebuchet and Settings in **A/B/A** order: property off, on, off. Record median and p90 frame time, missed frames, CPU, `dumpsys meminfo`, `/proc/meminfo`, and HWC counters. `tools/hwc-ab.sh` reports frame statistics and HWC counter deltas; the HWC dump's accumulated CPU-copy nanoseconds divided by copy count gives the in-path mean, including both genlock operations. Require at least 120 eligible CPU copies for a stable 480×800 estimate. If the normal workload does not produce an eligible full-screen opaque layer, the microbenchmark is **NOT MEASURED** and needs a test app that creates that exact layer shape. Keep raw logs outside Git.
+Use the same phone, build, display state, idle procedure and scripted swipe for all runs. Collect 120 valid frames for Trebuchet and Settings in **A/B/A** order: property off, on, off. Record median and p90 frame time, missed frames, CPU, `dumpsys meminfo`, `/proc/meminfo`, and HWC counters. `tools/hwc-ab.sh` requires Bluetooth off and fixed manual brightness, restores the property to off on exit, aborts if HWC lost-frame counters increase, and marks the comparison invalid unless all six runs contain at least 120 valid frames. The HWC dump's accumulated CPU-copy nanoseconds divided by copy count gives the in-path mean, including both genlock operations. Require at least 120 eligible CPU copies for a stable 480×800 estimate. If the normal workload does not produce an eligible full-screen opaque layer, the microbenchmark is **NOT MEASURED** and needs a test app that creates that exact layer shape. Keep raw logs outside Git.
 
 Accept a gain only if the two off runs are close, the on run improves frame-time distributions repeatably, and CPU, memory, stability, and missed frames do not regress. If one-frame 480×800 CPU copy including genlock is not clearly below the median GLES composition time, conclude **“CPU-only HWC did not demonstrate a useful gain.”**
 
@@ -65,9 +65,10 @@ Visual checks: tearing; black/flickering layers; lockscreen and Quick Settings b
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| HWC 1.0 source and CPU-only wiring | **SOURCE-ONLY** | `libhwcomposer/hwc-reference.cpp`, `device.mk`, `BoardConfig.mk` |
+| HWC 1.0 source and CPU-only wiring | **VERIFIED (RUNTIME)** | Module installed from the standalone ZIP and loaded by SurfaceFlinger; it is not in the ROM product package list |
 | MDP drain ownership | **VERIFIED: insufficient under interruption/failure** | Kernel references listed above |
 | ARM syntax check | **VERIFIED** | ARM GCC 4.9 `-fsyntax-only -Wall -Wextra -Werror -std=gnu++11` against CM13 `system/core`/`libhardware`/EGL and device/kernel headers |
 | HWC `mmm` build | **VERIFIED** | Ubuntu 14.04 `cm13build:14.04`; HWC-only `mmm`, `-j2` |
 | Install and rollback ZIPs | **VERIFIED (BUILT)** | Generated in scratch storage; handset installation remains untested |
-| CPU microbenchmark and A/B/A | **NOT TESTED** | Requires installation and handset run |
+| HWC CPU-copy path | **FAILED (RUNTIME)** | 45 eligible attempts, 0 copies, 45 render-target validation losses; property restored to `0` |
+| CPU microbenchmark and A/B/A | **NOT TESTED** | Stopped after repeated frame-loss errors; diagnose render-target mismatch and rebuild before retrying |

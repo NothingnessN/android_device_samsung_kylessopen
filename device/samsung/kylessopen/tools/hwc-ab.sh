@@ -12,6 +12,17 @@ out=${3:-/tmp/opencode/kylessopen-hwc-ab-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$out"
 command -v adb >/dev/null
 adb get-state >/dev/null
+trap 'adb shell setprop debug.kyle.hwc 0 >/dev/null 2>&1 || true' EXIT
+
+if [[ $(adb shell settings get global bluetooth_on | tr -d '\r') != 0 ]]; then
+    echo "Turn Bluetooth off before A/B/A measurement." >&2
+    exit 1
+fi
+if [[ $(adb shell settings get system screen_brightness_mode | tr -d '\r') != 0 ]]; then
+    echo "Set a fixed manual brightness before A/B/A measurement." >&2
+    exit 1
+fi
+brightness=$(adb shell settings get system screen_brightness | tr -d '\r')
 
 swipe_workload() {
     local i
@@ -47,6 +58,17 @@ capture_case() {
     adb shell dumpsys cpuinfo > "$dir/cpuinfo-after.txt"
     adb shell dumpsys SurfaceFlinger > "$dir/surfaceflinger-after.txt"
     adb shell logcat -d -s kylessopen-hwc:E > "$dir/hwc-errors.txt"
+
+    if [[ "$mode" == 1 ]]; then
+        before=$(sed -n 's/.*lost_frames=\([0-9][0-9]*\).*/\1/p' \
+            "$dir/surfaceflinger-before.txt" | tail -1)
+        after=$(sed -n 's/.*lost_frames=\([0-9][0-9]*\).*/\1/p' \
+            "$dir/surfaceflinger-after.txt" | tail -1)
+        if [[ -z "$before" || -z "$after" || "$after" -gt "$before" ]]; then
+            echo "HWC lost frames during $app/$tag; stopping A/B/A and restoring property off." >&2
+            return 1
+        fi
+    fi
 }
 
 for app in "$launcher" "$settings"; do
@@ -56,6 +78,11 @@ for app in "$launcher" "$settings"; do
 done
 
 adb shell setprop debug.kyle.hwc 0
+final_brightness=$(adb shell settings get system screen_brightness | tr -d '\r')
+if [[ "$final_brightness" != "$brightness" ]]; then
+    echo "Brightness changed during measurement ($brightness -> $final_brightness). Results are invalid." >&2
+    exit 1
+fi
 cat > "$out/README.txt" <<'EOF'
 This directory contains raw device logs and must remain outside Git.
 The workload uses the same 12 up/down swipe pairs in each A/B/A run.
@@ -75,6 +102,7 @@ import sys
 
 root = sys.argv[1]
 print("app_run,valid_frames,median_ms,p90_ms,missed_over_16_67ms,eligible,cpu_copies,mean_copy_ms")
+valid_runs = 0
 for path in sorted(glob.glob(os.path.join(root, "*", "gfxinfo-framestats.txt"))):
     lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
     rows = []
@@ -101,6 +129,7 @@ for path in sorted(glob.glob(os.path.join(root, "*", "gfxinfo-framestats.txt")))
                 pass
     ordered = sorted(rows)
     if ordered:
+        valid_runs += len(ordered) >= 120
         median = ordered[(len(ordered) - 1) // 2]
         p90 = ordered[max(0, math.ceil(len(ordered) * .9) - 1)]
         missed = sum(value > 16.67 for value in ordered)
@@ -120,4 +149,7 @@ for path in sorted(glob.glob(os.path.join(root, "*", "gfxinfo-framestats.txt")))
         print(f"{app_run},{len(ordered)},{median:.3f},{p90:.3f},{missed},{eligible},{copies},{mean_copy}")
     else:
         print(f"{os.path.basename(os.path.dirname(path))},0,NA,NA,NA,0,0,NA")
+if valid_runs != 6:
+    print(f"A/B/A invalid: only {valid_runs}/6 runs contain at least 120 valid frames.", file=sys.stderr)
+    sys.exit(1)
 PY

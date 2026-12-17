@@ -388,3 +388,69 @@ changes. The installed-build observations remain historical and unchanged.
 - **NOT TESTED:** handset runtime, CPU-copy timing, the A/B/A launcher/Settings
   comparison, blank/wake, and visual regressions. No kernel source was changed
   and no full ROM/kernel baseline build was started.
+
+## Installed HWC and USB debugging runtime investigation
+
+- **VERIFIED (installed HWC):** `/system/lib/hw/hwcomposer.msm7x27a.so` is
+  present on the running kylessopen ROM, owned by `root:root`, mode `0644`, and
+  labeled `u:object_r:system_file:s0`. Pulling it over ADB produced SHA-256
+  `8e98816ecca6bc9151a10e72192bf2fb61b68e72c9b9fc277ad95a9216be786e`, matching
+  the built module. This confirms the standalone ZIP supplied the module; its
+  absence from the ROM's `installed-files.txt` is expected because it was not
+  included in the product package list.
+- **VERIFIED (loaded):** boot log `/home/nothingnessn/log.txt` records
+  `GT-S7560 CPU HWC 1.0 opened; MDP disabled; debug.kyle.hwc defaults off`,
+  followed by `SurfaceFlinger: Using composer version 1.0`. Live
+  `dumpsys SurfaceFlinger` reports HWC present/enabled and version `01000000`.
+  There were no missing HWC dependencies in the module's ELF dynamic section.
+- **VERIFIED (no successful CPU copies):** the initial property was empty
+  (therefore the HWC defaulted off). After setting it to `1`, SurfaceFlinger
+  reported `requested=on active=on`, `eligible=45`, `cpu_copies=0`,
+  `lost_frames=45`, and `breaker_trips=0`; logcat repeatedly reported
+  `lost frame: CPU HWC render target validation failed`. The property was
+  returned to `0`. Thus the module loaded, and at least some layers passed
+  eligibility, but the CPU-copy path never completed. The generic error does
+  not identify which render-target check failed (buffer handle, stride,
+  dimensions, format, or source/target alias); it needs a diagnostic build.
+  In this validation branch the source increments `lost_frames` and returns
+  without `eglSwapBuffers()` or breaker accounting, so continuing A/B/A with
+  this module could drop more frames.
+- **VERIFIED (launcher layer snapshot):** the captured SurfaceFlinger table
+  showed a cropped 1080x960 RGBx wallpaper, a full-screen RGBA launcher layer
+  with premultiplied blending, and a 480x36 status bar. None satisfies the
+  experiment's exact full-screen, opaque, matching-buffer requirements in that
+  snapshot. The layer table does not explain all 45 eligible attempts, which
+  occurred across later display activity.
+- **NOT TESTED (A/B/A):** repeated HWC-on frames were already being dropped by
+  the render-target failure path. The 120-frame A/B/A run was stopped before
+  testing Settings or claiming performance numbers. No CPU-copy duration exists
+  (`cpu_copies=0`), so there is no valid GLES-versus-CPU-copy comparison. The
+  archived earlier framestats are not a matched A/B/A set and one sample has
+  only 114 frames.
+- **VERIFIED (USB service absent):** live `service list` has no `usb` Binder
+  service and `pm list features` has no USB host/accessory feature, while
+  `/sys/class/android_usb` exists and `ro.adb.secure=1`,
+  `persist.sys.usb.config=adb`, `sys.usb.config=adb`, and `adb_enabled=1`.
+  `/data/misc/adb/adb_keys` contains one authorized key; `/adb_keys` is absent.
+  The existing ADB host is therefore already trusted, so no RSA prompt is
+  expected for that host.
+- **TEMPORARILY VERIFIED (source diagnosis):** `SystemServer` starts
+  `UsbService` only when USB host or accessory is declared
+  (`frameworks/base/services/java/com/android/server/SystemServer.java`). The
+  USB gadget sysfs directory exists, but neither feature is declared in the
+  running ROM. Without `UsbService`, the `UsbDebuggingManager` which listens for
+  adbd key requests is not running, so an unknown key cannot launch the RSA
+  activity. The likely clear-authorizations crash follows the same omission:
+  `DevelopmentSettings` dereferences `IUsbManager` without a null check and
+  catches only `RemoteException`; the Binder service is absent. The captured
+  `/home/nothingnessn/log.txt` contains no Settings fatal exception or USB
+  debugging transaction, so the exact crash stack and an unknown-host prompt
+  failure were not reproduced.
+- **SOURCE-ONLY (recommended fix):** start `UsbService` for a configured USB
+  gadget (`/sys/class/android_usb`) even when USB host/accessory features are
+  absent, and add a null guard in Settings' clear-keys callback. A framework
+  source change and new ROM build are needed for the service-start fix; a
+  Settings-only APK replacement would not restore RSA prompts. Preserve the
+  current authorized `adb_keys` entry. Do not tap “Revoke USB debugging
+  authorizations” unless deliberately capturing the crash; re-adding a trusted
+  key currently requires recovery access.
