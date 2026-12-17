@@ -266,7 +266,7 @@ struct private_handle_t : public native_handle {
 #ifdef __cplusplus
         static const int sNumInts = 12;
         static const int sNumFds = 2;
-        static const int sMagic = 'gmsm';
+        static const int sMagic = 0x676d736d; // 'gmsm'
 
         private_handle_t(int fd, int size, int flags, int bufferType,
                          int format,int width, int height) :

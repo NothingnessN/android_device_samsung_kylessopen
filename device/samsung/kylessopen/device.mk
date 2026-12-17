@@ -8,6 +8,7 @@ PRODUCT_PACKAGES += \
     rmt_storage \
     rild \
     gralloc.msm7x27a \
+    hwcomposer.msm7x27a \
     libdisplayinfoshim \
     libgenlock \
     libmemalloc \

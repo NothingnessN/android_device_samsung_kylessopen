@@ -59,10 +59,10 @@ TARGET_RECOVERY_FSTAB := device/samsung/kylessopen/recovery/fstab.kylessopen
 TARGET_USES_ION := false
 TARGET_BOARD_PLATFORM_GPU := qcom-adreno200
 BOARD_USES_ADRENO_200 := true
-# Selects the device-local PMEM/ashmem display HAL (gralloc.msm7x27a,
-# libmemalloc, libgenlock) under device/samsung/kylessopen/display-legacy.
+# Selects the device-local PMEM/ashmem display HAL and CPU-copy HWC 1.0.
+# PPP/MSMFB_BLIT is deliberately disabled pending an interrupt-safe drain proof.
 TARGET_QCOM_DISPLAY_VARIANT := legacy
-# No HWC module in this stage; the framebuffer path has no hardware vsync.
+# Keep software vsync; the HWC does not advertise hardware vsync.
 TARGET_NO_HW_VSYNC := true
 # Enables the device-local bionic textrel exception for the Adreno blobs.
 KYLESSOPEN_GRAPHICS := adreno200
