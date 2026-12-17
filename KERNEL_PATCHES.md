@@ -134,5 +134,10 @@ concurrent readers, and the counters are diagnostic rather than atomic totals.
 The low-battery wakelock remains held if alert-time measurement/RCOMP fails,
 pending a later valid worker sample; repeated I2C failures can prevent suspend.
 Caller handling of registration failure and long outages needs handset review.
+The proposal also guards the two previously unconditional msm_battery
+fuel-gauge set_property calls (temperature and reset); a failed initial probe
+leaves the board's fuel-gauge pointer null. Reset then returns `-ENODEV`, and
+temperature processing skips the RCOMP callback. These guards were source
+reviewed; the extracted-function test covers the MAX17048 reads/conversions.
 This does not establish the cause of the reported percentage jump. Battery
 model, SOC scaling, RCOMP constants, protected touch/OC/config choices are unchanged.

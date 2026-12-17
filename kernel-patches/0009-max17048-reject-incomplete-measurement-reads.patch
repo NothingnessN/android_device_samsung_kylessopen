@@ -275,3 +275,28 @@ on extracted functions only; kernel build and handset validation pending.
  	chip->battery.type		= POWER_SUPPLY_TYPE_BATTERY;
  	chip->battery.get_property	= max17048_get_property;
  	chip->battery.set_property	= max17048_set_property;
+--- a/drivers/power/msm_battery.c
++++ b/drivers/power/msm_battery.c
+@@ -1307,6 +1307,10 @@
+ 		pr_info("[BATT] %s: RESET SOC!!!\n", __func__);
+ #endif
+ 		if (sscanf(buf, "%d\n", &x) == 1)	{
++			if (!msm_batt_info.pdata ||
++			    !msm_batt_info.pdata->psy_fuelgauge ||
++			    !msm_batt_info.pdata->psy_fuelgauge->set_property)
++				return -ENODEV;
+ 			msm_batt_info.pdata->psy_fuelgauge->set_property(
+ 					msm_batt_info.pdata->psy_fuelgauge,
+ 					POWER_SUPPLY_PROP_FUELGAUGE_RESET,
+@@ -2558,7 +2562,10 @@
+ 
+ #if defined(CONFIG_MACH_KYLE)	/* MAX17048 RCOMP Update */
+ 	value.intval = msm_batt_info.battery_temp / 10;
+-	msm_batt_info.pdata->psy_fuelgauge->set_property(
++	if (msm_batt_info.pdata &&
++	    msm_batt_info.pdata->psy_fuelgauge &&
++	    msm_batt_info.pdata->psy_fuelgauge->set_property)
++		msm_batt_info.pdata->psy_fuelgauge->set_property(
+ 					msm_batt_info.pdata->psy_fuelgauge,
+ 					POWER_SUPPLY_PROP_TEMP,
+ 					&value);
