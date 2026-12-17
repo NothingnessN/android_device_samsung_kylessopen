@@ -734,3 +734,52 @@ has been installed.
 | USB accessory feature | no feature XML / no USB Binder service → device.mk copy rule, XML, install and rollback ZIP prepared | **SADECE KAYNAKTA** | `device/samsung/kylessopen/device.mk`; `configs/permissions/android.hardware.usb.accessory.xml`; `/tmp/opencode/kylessopen-usb-accessory-artifacts/` | Rollback ZIP deletes the XML |
 | Settings clear-key null guard | unguarded service dereference → patch checks Binder and interface for null | **SADECE KAYNAKTA** | `device/samsung/kylessopen/patches/frameworks-base-usb-debugging-service-null-guard.patch` | Do not apply until rebuilding Settings |
 | USB feature runtime | feature absent → no install/reboot; behavior unchanged | **TEST EDİLMEDİ** | `usb-service-runtime-1380.txt` | Nothing installed |
+
+## 2026-12-18 USB accessory post-install check (user installed and rebooted)
+
+The user installed the accessory ZIP and rebooted. ADB is still connected over
+USB. PackageManager lists `android.hardware.usb.accessory`, the `usb` Binder
+service is present, and `dumpsys usb` reports the gadget connected/configured
+with ADB and adbd connected. `/system/etc/permissions/android.hardware.usb.accessory.xml`
+is `root:root`, mode 0644, and has the `system_file` SELinux label. The system
+partition is mounted read-only now. No write, reboot, or UI interaction was
+performed by this check.
+
+Logcat records `Starting com.android.server.usb.UsbService$Lifecycle` at boot
+and no UsbService/UsbDeviceManager failure, fatal exception, or system_server
+death in the retained boot log. `system_server` is alive and
+`sys.boot_completed=1`. Boot progress reaches `ams_ready` 45.827 seconds after
+`boot_progress_start`; no matched pre-install boot timing exists, so any boot
+time change is **TEST EDİLMEDİ**. `dumpsys usb` reports that optional system
+key file `/adb_keys` is absent; the USB debugging service is running, a
+per-user key entry is present, and the current host is authorized. This is not
+accompanied by an ADB/service failure.
+
+The active USB gadget function list is `adb` only; `mCurrentAccessory` is null
+and the USB service reports no port objects. This capture therefore does not
+verify MTP or USB mass-storage mode. The kernel's USB power supply reports
+`online=1`, and battery sysfs reports `Charging` at 100%; charging-rate or
+notification behavior was not assessed. Ask the user what notification and
+charging behavior they see with the cable connected before marking those
+observations complete.
+
+The user's intermittent-stutter report was checked with the current
+Trebuchet gfxinfo aggregate: 205 frames, p90 97 ms, p95 109 ms, p99 121 ms,
+173 janky frames. The earlier 1380 MHz controlled capture had p90 95 ms, but
+the current aggregate is not a matched interaction or a before/after test; it
+cannot confirm a smoothness improvement or attribute stutter to UsbService.
+No UI test steps (USB debugging toggle, revoke authorizations, or cable
+reconnect) were run. These remain pending explicit user approval because they
+can interrupt ADB. The Settings null-guard patch is still not in the installed
+build.
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| USB/ADB service | no accessory feature or USB Binder → feature listed, USB service running, ADB connected/configured | **DOĞRULANDI** | `usb-service-postinstall-1380.txt` | Install rollback ZIP, then user reboot |
+| XML ownership and mode | absent → root:root 0644, `system_file` label | **DOĞRULANDI** | `usb-service-postinstall-1380.txt` | Rollback ZIP deletes XML |
+| USB service boot logs | service absent before install → lifecycle start logged; no matching service failure or system_server crash found | **GEÇİCİ DOĞRULANDI** | `usb-service-postinstall-1380.txt` | Rollback ZIP, then user reboot |
+| Boot-time difference | no comparable pre-install timing → ams_ready at 45.827 s after boot start | **TEST EDİLMEDİ** | `usb-service-postinstall-1380.txt` | Not applicable |
+| MTP / USB storage | current gadget function `adb` only → MTP/storage not confirmed | **TEST EDİLMEDİ** | `usb-service-postinstall-1380.txt` | User observation; rollback if broken |
+| USB charging | USB power online and battery status Charging at 100% → current charging detected | **GEÇİCİ DOĞRULANDI** | `usb-service-postinstall-1380.txt` | User observation needed for notification/rate |
+| Intermittent launcher stutter | user reports occasional stutter; current uncontrolled p90 97 ms vs prior controlled p90 95 ms | **TEST EDİLMEDİ** for improvement/attribution | `usb-service-postinstall-1380.txt`; 1380 MHz baseline above | No tuning changed |
+| USB debugging UI flow (a–c) | no steps run → awaiting explicit approval | **TEST EDİLMEDİ** | User-directed approval gate | If approved, prepare ADB key recovery before step (b) |
