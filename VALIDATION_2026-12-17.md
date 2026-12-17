@@ -344,3 +344,27 @@ The existing `/system` partition limit remains **1,153,433,600 bytes**. No new
 HWC module/binary was added. The expanded ext4 image, available blocks, and the
 combined installed size after the pending platform changes remain **NOT
 TESTED** until the owner builds an image; see `BUILD_RUNBOOK.md` section 5.
+
+## HWC source follow-up (CPU-only fallback)
+
+The interim “no HWC source” status above is superseded by the current handoff
+changes. The installed-build observations remain historical and unchanged.
+
+- **VERIFIED (kernel source):** a valid next MDP PPP operation normally waits
+  for `MDP_PPP_DONE` from the preceding operation. However,
+  `mdp_ppp_pipe_wait()` retries timeout/interruption indefinitely, while the
+  PPP kickoff's killable wait ignores its return and disables the PPP IRQ. The
+  drain ioctl cannot return a recoverable interruption result to HWC. Failed
+  drain requests may also be rejected before reaching the prior-operation
+  wait. The source evidence is listed with file/line references in
+  `HWC_DESIGN.md`.
+- **SOURCE-ONLY:** MDP copybit is therefore disabled in the HWC. The current
+  minimal HWC 1.0 uses genlock-protected CPU row copies for one exact full-screen
+  opaque RGB layer, defaults off, and otherwise leaves composition to GLES.
+- **VERIFIED (compile):** the HWC source passes an ARM GCC 4.9 syntax-only
+  compile with `-Wall -Wextra -Werror` using CM13 `system/core`,
+  `hardware/libhardware`, EGL, and the device/kernel headers.
+- **NOT TESTED:** module linking/build, install/rollback ZIPs, handset runtime,
+  CPU-copy timing, the A/B/A launcher/Settings comparison, blank/wake, and
+  visual regressions. No kernel source was changed and no baseline build was
+  started.

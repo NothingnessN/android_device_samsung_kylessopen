@@ -1,69 +1,73 @@
-# GT-S7560 HWC feasibility decision
+# GT-S7560 Hardware Composer experiment
 
-**Interim decision: no HWC implementation is approved by the available evidence.** This is not option C: MDP3.03 and `MSMFB_BLIT` exist in the kernel source, so the evidence does not support concluding that HWC cannot help. Option A remains plausible but requires a source/API/ioctl/fence audit before it can be selected and implemented. Option B's framebuffer-only form would not offload GLES composition, and its optional copybit path has the same unproven retirement requirements. The requested final A/B/C selection and module implementation remain open. Confidence that a HWC could be made to work: **medium**. Confidence that it would improve launcher frame times: **low**. No ROM or kernel build, phone test, flash, or reboot was done for this review.
+**Decision: option A was investigated; this source revision uses a narrowly scoped CPU-copy HWC 1.0.** MDP3.03 PPP copybit is disabled because a userspace drain blit cannot report all interrupted-wait and failed-drain cases safely. The CPU implementation copies only one full-screen opaque primary-display RGB layer with an exact source/framebuffer size, format, stride, crop and transform match. All other layers stay GLES-composed. The runtime property is `debug.kyle.hwc`, default off. Confidence in correctness of the CPU buffer handoff is **medium** pending target-device testing; confidence in a performance gain is **low** until measured.
 
-Status labels used below: **VERIFIED** means checked directly in the named source tree or recorded test artifact; **TEMPORARILY VERIFIED** means a result on the prior installed build only; **SOURCE-ONLY** means a source inspection or change, not a built/runtime result; **NOT TESTED** means no evidence is available.
+This is **SOURCE-ONLY**. No HWC module build, device install, A/B/A run, flash or reboot was performed. The current code does not use CAF copybit or `MSMFB_BLIT`; no performance benefit is claimed.
 
-## Evidence
+## Why the MDP path is disabled
 
-### Device and CM11 reference
+### Kernel source evidence for a drain blit
 
-- **VERIFIED (reference source):** KylessPAC `android_device_samsung_kylessopen` commit `666fc991859d2e119d021d88fd8454b8f4e82fcd` sets `TARGET_QCOM_DISPLAY_VARIANT := legacy`, `TARGET_NO_HW_VSYNC := true`, `BOARD_USE_MHEAP_SCREENSHOT := true`, and `USE_OPENGL_RENDERER := true` in `BoardConfig.mk`. Its `kylessopen.mk` requests `copybit.msm7x27a`, `gralloc.msm7x27a`, `hwcomposer.msm7x27a`, and `libtilerenderer`. Its product enables `ro.config.low_ram=true`.
-- **SOURCE-ONLY (reference build inputs, not binary provenance):** the device makefile requests those modules; the repository snapshot does not by itself prove which exact source revision or binaries the CM11 vendor build emitted. The present workspace's CM13 device tree has an adapted PMEM/ashmem gralloc and genlock, but `display-legacy/Android.mk` explicitly excludes HWC, copybit, overlay, and tilerenderer.
-- **VERIFIED (current port source):** `BoardConfig.mk` keeps `TARGET_USES_ION := false`, `TARGET_QCOM_DISPLAY_VARIANT := legacy`, and `TARGET_NO_HW_VSYNC := true`. The existing `device.mk` packages `gralloc.msm7x27a`, `libmemalloc`, and `libgenlock`; it does not package HWC/copybit/overlay. The CM11 reference uses the same display-variant and no-hardware-vsync selections.
-- **TEMPORARILY VERIFIED (installed baseline, per `VALIDATION_2026-12-17.md`):** SurfaceFlinger reported Adreno 200 GLES2, a 60 Hz display configuration, three 480×800 framebuffers, and no HWC module. The 120-frame samples reported roughly 60–85 ms medians depending on run. These observations do not establish that missing HWC caused the lag.
+The reviewed tree is `/srv/android/cm13/kernel/samsung/kylessopen`.
 
-### SurfaceFlinger contract in this CM13 tree
+- **VERIFIED (source):** `drivers/video/msm/mdp_ppp.c:621-622` calls `mdp_ppp_pipe_wait()` before programming a new PPP operation. `drivers/video/msm/mdp.c:1211-1227` waits on `mdp_ppp_comp` when `mdp_ppp_waiting` is true. The PPP interrupt handler at `mdp.c:1707-1716` handles `MDP_PPP_DONE`, clears `mdp_ppp_waiting`, and completes `mdp_ppp_comp`. With the interrupt delivered and a valid drain request reaching `mdp_start_ppp()`, the second request cannot start until the previous PPP completion is reported.
+- **VERIFIED (source):** `mdp.c:1215-1225` uses `wait_for_completion_interruptible_timeout(..., 5 * HZ)`. It returns negative for an interrupt, zero for timeout, and positive for completion. `mdp_ppp.c:621-622` loops while the result is `<= 0`; timeout and interruption are retried indefinitely rather than returned to the ioctl caller.
+- **VERIFIED (source):** the new PPP operation's own wait at `mdp.c:1303-1310` uses `wait_for_completion_killable()` but discards its return value, then disables the PPP IRQ. If that wait is interrupted before PPP_DONE, `mdp_ppp_waiting` may remain true while the IRQ is disabled. A later drain can then spin in the preceding interruptible wait without a way for this HWC to detect the failure or return a lost-frame result.
+- **VERIFIED (source):** `msm_fb.c:2719-2740` can reject a request before `mdp_blit()` due to `copy_from_user()` or invalid request count. `mdp_ppp.c:1317-1355` can reject image lookup or format/request validation before it reaches `mdp_start_ppp()`. These failures do not establish that a preceding PPP operation completed. A successful ioctl for a valid request proves the drain crossed the previous-operation wait, but a failed drain does not.
+- **VERIFIED (source):** after reaching `mdp_start_ppp()`, `mdp_ppp_blit()` returns success at `mdp_ppp.c:1488-1590`; the newly submitted request's own completion wait is not propagated. Thus the ioctl return can act as a barrier for the *previous* PPP operation only if the drain itself reached and passed the prior-operation wait. It is not a general completion fence for its own operation.
 
-- **VERIFIED (source):** `frameworks/native/services/surfaceflinger/DisplayHardware/HWComposer.cpp` accepts API versions from HWC 1.0 through the maximum version encoded by this tree's `HWC_HEADER_VERSION` (1.5). It rejects a mismatched/out-of-range header. HWC 1.0 is supported as a single-display interface; 1.1 adds framebuffer-target and physical-display handling; 1.3 adds virtual displays; 1.4 adds power/configuration callbacks; and 1.5 adds newer display attributes.
-- **VERIFIED (source):** HWC 1.0 `prepare()` receives one non-null display list and chooses each layer's composition type. `set()` receives the EGL display and draw surface and replaces `eglSwapBuffers()`. A correct framebuffer-only HWC must perform that swap exactly once. API 1.0 has no framebuffer-target layer and does not require `getDisplayConfigs()` or `getDisplayAttributes()`.
-- **VERIFIED (source):** `registerProcs()` is optional in SurfaceFlinger but, when supplied, receives `invalidate` and `vsync`; `hotplug` is null for API 1.0. HWC callbacks must not be invoked from inside registration. A module claiming hardware vsync must implement `eventControl()` and timestamp callbacks correctly. Keeping `TARGET_NO_HW_VSYNC=true` requires preserving SurfaceFlinger's software-vsync thread instead of claiming unsupported hardware vsync.
-- **VERIFIED (source):** HWC 1.0 still needs `blank()` for power transitions if it takes responsibility for the display. In CM13, no HWC leaves `setPowerMode()` as a no-op; with a HWC older than 1.4 SurfaceFlinger calls `blank()`. A module that returns success without actually blanking/unblanking is not correct.
-- **VERIFIED (source):** HWC 1.1+ adds acquire/release/retire fence semantics and framebuffer-target handling; HWC 1.3+ receives virtual display lists. CM13 obtains release/retire fence fds from the list. Advertising these versions without the matching kernel sync/fence implementation is unsafe. This design does not advertise 1.1+.
+**Ownership proof verdict: INSUFFICIENT for the requested failure contract.** A successful, validated drain could retire the preceding PPP copy, but userspace cannot distinguish a drain rejected before the wait from a wait that is retrying indefinitely. In the interrupted kickoff case, the ignored wait result and disabled IRQ can strand the drain. The design requires failed or interrupted drain handling to return to HWC, retain locks, count a lost frame, and trip the breaker; this kernel path cannot provide that result. Therefore MDP copybit is disabled in the HWC and no drain blit is issued. No kernel source was changed.
 
-### Available display and memory paths
+## CPU-only composition rules
 
-- **VERIFIED (kernel source):** KarmaKernel `karma_defconfig` selects `CONFIG_FB_MSM_MDP303=y`, `CONFIG_ANDROID_PMEM=y`, and `CONFIG_GENLOCK=y`; `CONFIG_FB_MSM_MDP40` and `CONFIG_ION` are disabled. This is MDP3.03, not MDP4.
-- **VERIFIED (kernel source):** `drivers/video/msm/msm_fb.c` handles `MSMFB_BLIT` via `msmfb_blit()` and, when overlay support is selected, dispatches `MSMFB_OVERLAY_{GET,SET,UNSET,PLAY,...}` ioctls. `include/linux/msm_mdp.h` declares the legacy blit/overlay ioctl ABI. These facts prove ioctl handlers exist in source; they do not prove every operation is enabled by the actual panel configuration or safe for HWC use.
-- **VERIFIED (kernel source):** MDP DMA2 pan schedules the panel transfer and waits on a completion; the MDP interrupt path handles `MDP_DMA_P_DONE`. Its wait is killable and the return is ignored before IRQ disable. Panel-off/busy cases can skip a transfer. Thus a successful framebuffer ioctl is not, by itself, proof that a particular source buffer is no longer being read.
-- **SOURCE-ONLY (current port):** `display-legacy/libgralloc/framebuffer.cpp::fb_post()` locks a framebuffer handle using genlock, updates the framebuffer offset and posts via `FBIOPUT_VSCREENINFO`, then unlocks the prior buffer. It ignores the first genlock result, does not check MDP retirement, and its zero return can mean a non-framebuffer buffer was not displayed. The code is already identified in `PORTING_NOTES.md` as needing checked ownership/retirement work.
-- **VERIFIED (kernel config and reference ABI):** PMEM and genlock are available, while Android sync/ION support is not selected. `MSMFB_BLIT` is evidence of a kernel blit interface, not evidence that the CAF copybit module's formats, completion, acquire/release ownership, or fences match this port. No copybit implementation is currently wired.
-- **NOT TESTED:** actual MDP overlay/blit support and latency on the GT-S7560 panel, completion behavior for every failure path, tearing, extra queue memory, camera/video interactions, and display power transitions with an HWC.
+`prepare()` reads `debug.kyle.hwc` every frame. The property defaults to `0`; setting it to `1` enables this HWC without restarting SurfaceFlinger. The first candidate must be the topmost layer and must be opaque (`HWC_BLENDING_NONE`), primary display, supported RGB format, full-screen, no crop, no transform, and match framebuffer width, height and format. `set()` also requires the EGL render target stride to equal the source width.
 
-## Options considered
+For a candidate, `set()` calls `glFinish()`, acquires a genlock read lock on the source and a write lock on the EGL framebuffer target, copies visible rows with `memcpy`, checks both unlock results, then calls `eglSwapBuffers()` exactly once. If validation or a lock/copy/unlock fails, it counts and logs a lost frame and does not swap that incomplete target. Three consecutive CPU composition failures open the circuit breaker; later `prepare()` calls mark every layer `HWC_FRAMEBUFFER`. When disabled, blanked, or breaker-open, `set()` only performs the normal EGL swap.
 
-| Option | Assessment |
-| --- | --- |
-| **A. Adapt CAF msm7x27a HWC + copybit** | Closest to the CM11 product configuration and uses the legacy HWC 1.0 path. However, the CM13-Y300 CAF tree is ION/sync-era and is not a drop-in match. Porting the legacy implementation requires auditing each ioctl, pixel format, MDP3 block, genlock handoff, `set()` swap, and power transition. The available source and kernel config do not demonstrate safe source retirement. **Deferred.** |
-| **B. Write minimal HWC v1.x** | A framebuffer-target-only HWC 1.0 can still route GLES composition through one EGL swap and framebuffer post; it does not offload layer composition and has no evidenced frame-time benefit. Adding copybit/MDP would require solving the same buffer-retirement problem as A. A 1.1 implementation would additionally promise native-fence behavior the kernel does not provide. **Rejected for this revision.** |
-| **C. Conclude HWC cannot help** | Not supported by the reviewed evidence. The presence of MDP3.03, an `MSMFB_BLIT` handler, and the CM11 HWC/copybit product selection leave a plausible offload path. This option cannot be selected without further evidence. |
+This CPU path can be slower than GLES and may hold a genlock lock while copying 480×800 pixels. It is an experiment and may be removed if measurements show no repeatable benefit or any CPU, memory, stability, or visual regression.
 
-## Benefit, risks, and confidence
+## Counters and inspection
 
-- **Expected benefit (SOURCE-ONLY assessment):** framebuffer-only HWC: no expected composition speedup; it moves the swap/post call behind a HAL interface. A real MDP copybit/overlay may reduce Adreno/GLES work for some opaque or video layers, but the size of that benefit is unknown and it could add copies or waits. Do not infer the 60–85 ms median is caused by missing HWC.
-- **Tearing and ownership:** an early layer release or ignored MDP completion can let GLES, camera, or video overwrite a buffer still read by DMA. Existing `fb_post()` does not establish retirement on every path. This is the primary blocker.
-- **Fence deadlocks:** the device kernel has no Android sync core selected. Existing patches make unsupported legacy fence waits tolerate `ENOSYS`/`ENOTTY` and make `EGL_BAD_ALLOC` recoverable; neither patch turns an invalid fence into a completion signal. HWC must not fabricate signaled fences or return unsignaled fences that can strand SurfaceFlinger.
-- **Memory and low-RAM:** the product uses `ro.config.low_ram=true` and the device has 512 MB RAM. A new intermediate full-screen buffer is 1,536,000 bytes at 480×800 RGBA8888 before stride/allocator overhead. Any additional queue or copy buffer consumes memory also needed by app layers and camera/video.
-- **Power/blank:** software vsync must remain selected. Blank/unblank behavior must be serialized with pending panel transfers and verified across screen off/on; a successful callback return is not enough.
-- **Camera/video:** overlays and copybit could alter a path used by camera preview, video playback, protected buffers, rotation, or YUV conversion. Those paths have not been qualified against a prospective HWC.
-- **Confidence:** medium that this is the correct safe default given current evidence; low that it predicts the performance of a future correctly ported HWC.
+`dumpsys SurfaceFlinger` should show `GT-S7560 CPU HWC 1.0 (MDP disabled)` with requested/active state, eligible layer count, CPU copy count and accumulated copy time, lost frames, and breaker trips. The module logs initialization, dropped frames, and circuit-breaker activation. These counters are source-defined and **NOT TESTED** until the module is built and run.
 
-## Revisit gate and measurement plan
+## Known risks
 
-No `debug.kyle.hwc` property is added while no HWC implementation has been selected or reviewed. The current source path remains GLES composition. A property cannot make an absent HAL appear or turn a no-op HAL into an accelerator.
+- The kernel has no Android native sync/release/retire fences selected. CPU copy relies on successful genlock acquisition and the SurfaceFlinger/EGL buffer handoff.
+- `MDP_DMA_P_DONE` remains the panel-read completion indication, but the MDP DMA2 wait return is ignored in the kernel. The framebuffer page may still be read by the panel after `eglSwapBuffers()` or framebuffer post. This HWC does not fix or claim to prove panel retirement.
+- Screen blank is tracked through HWC 1.0 `blank()` and `FBIOBLANK`; reset/error recovery beyond that callback has not been tested.
+- The current permissive build already assigns `/dev/genlock` mode `0666` in `ueventd.kylessopen.rc`; CM13 supplies the framebuffer node rule. No extra ueventd rule is needed for this CPU HWC. For a future enforcing build, allow only the SurfaceFlinger display domain to read/write the genlock device and framebuffer node, and allow read access to the `debug.kyle.hwc` property. Those policy rules are not added because this source set runs permissive.
+- CPU copy may race if any producer/consumer does not honor this legacy genlock contract. Failed unlock is counted as a lost frame, but the underlying ownership state may be uncertain.
+- Full-screen exact-match qualification is intentionally restrictive. Camera, video, rotation, translucent layers, alternate stride, and non-primary displays stay on GLES and are not accelerated.
+- Three framebuffers and `TARGET_NO_HW_VSYNC := true` remain required. The module emits software 60 Hz vsync; timing accuracy on the panel is unverified.
+- Preserve the protected kernel files `melfas_ts.c`, `acpuclock-7201.c`, and `Kconfig`; this work makes no kernel commit.
 
-If option A is proposed later, first add a HWC 1.0 implementation behind a default-off runtime switch, preserve `TARGET_NO_HW_VSYNC=true`, and prove `set()` performs exactly one swap/post. Only then run on the same installed build and same device state:
+## Install and runtime switch
 
-1. **A/off:** property off, cold launcher and Settings runs; 120 valid `dumpsys gfxinfo <package> framestats` frames each, same swipe script and idle/setup procedure as the existing records. Save median, p90, missed-frame count, CPU, `dumpsys meminfo`, `/proc/meminfo`, PMEM and LMK data.
-2. **B/on:** set the switch on using the documented service restart/reboot requirement for that implementation; verify `dumpsys SurfaceFlinger` names the HWC module and reports the active version. Repeat the identical 120-frame runs and memory/CPU captures.
-3. **A/off repeat:** return to off and repeat. Compare A/B/A distributions; reject a claimed gain if the two A runs drift materially or if memory, CPU, missed frames, or stability regress.
-4. Check tearing, black/flickering layers, lockscreen and Quick Settings wallpaper, camera preview/capture, video playback, rotation, and repeated screen off/on. Capture logs for any first failure. Do not test encryption.
+The install/rollback package builder is `device/samsung/kylessopen/tools/build-hwc-zips.sh`. The actual install ZIP needs the built ARM module and cannot be finalized before the authorized HWC-only `mmm` build.
 
-**NOT TESTED:** this is a future protocol, not a current HWC A/B test. No measurements can be taken with HWC on until an implementation passes source, compile, and buffer-retirement review. The protocol does not close the requested design decision.
+```sh
+adb shell setprop debug.kyle.hwc 0   # GLES passthrough
+adb shell setprop debug.kyle.hwc 1   # CPU-copy HWC where eligible
+adb shell dumpsys SurfaceFlinger
+```
 
-## Source locations reviewed
+The property is sampled in `prepare()`; make the change while continuously rendering and verify the dump's requested/active state.
 
-- `device/samsung/kylessopen/BoardConfig.mk`, `device.mk`, `display-legacy/Android.mk`, `display-legacy/common.mk`, and `display-legacy/libgralloc/framebuffer.cpp`.
-- CM13 `frameworks/native/services/surfaceflinger/DisplayHardware/HWComposer.cpp` and `hardware/libhardware/include/hardware/hwcomposer.h`.
-- KarmaKernel `arch/arm/configs/karma_defconfig`, `include/linux/msm_mdp.h`, `drivers/video/msm/msm_fb.c`, `mdp_dma.c`, and `mdp.c`.
-- Reference source: KylessPAC device tree commit `666fc991859d2e119d021d88fd8454b8f4e82fcd`; the corresponding display packages are requested by its `kylessopen.mk`. CM13-Y300 CAF display sources and I8552 legacy display sources are comparison material only, not proof of Kyle compatibility.
+## Measurement plan
+
+Use the same phone, build, display state, idle procedure and scripted swipe for all runs. Collect 120 valid frames for Trebuchet and Settings in **A/B/A** order: property off, on, off. Record median and p90 frame time, missed frames, CPU, `dumpsys meminfo`, `/proc/meminfo`, and HWC counters. `tools/hwc-ab.sh` reports frame statistics and HWC counter deltas; the HWC dump's accumulated CPU-copy nanoseconds divided by copy count gives the in-path mean, including both genlock operations. Require at least 120 eligible CPU copies for a stable 480×800 estimate. If the normal workload does not produce an eligible full-screen opaque layer, the microbenchmark is **NOT MEASURED** and needs a test app that creates that exact layer shape. Keep raw logs outside Git.
+
+Accept a gain only if the two off runs are close, the on run improves frame-time distributions repeatably, and CPU, memory, stability, and missed frames do not regress. If one-frame 480×800 CPU copy including genlock is not clearly below the median GLES composition time, conclude **“CPU-only HWC did not demonstrate a useful gain.”**
+
+Visual checks: tearing; black/flickering layers; lockscreen and Quick Settings backgrounds; camera preview and capture; video playback; rotation; repeated screen off/on. Do not test encryption.
+
+## Status
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| HWC 1.0 source and CPU-only wiring | **SOURCE-ONLY** | `libhwcomposer/hwc-reference.cpp`, `device.mk`, `BoardConfig.mk` |
+| MDP drain ownership | **VERIFIED: insufficient under interruption/failure** | Kernel references listed above |
+| ARM syntax check | **VERIFIED** | ARM GCC 4.9 `-fsyntax-only -Wall -Wextra -Werror -std=gnu++11` against CM13 `system/core`/`libhardware`/EGL and device/kernel headers |
+| HWC `mmm` build | **NOT TESTED** | Requires owner approval |
+| Install and rollback ZIPs | **NOT TESTED** | Need built `hwcomposer.msm7x27a.so` |
+| CPU microbenchmark and A/B/A | **NOT TESTED** | Requires installation and handset run |
