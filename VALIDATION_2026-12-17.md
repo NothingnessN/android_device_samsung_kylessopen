@@ -454,3 +454,62 @@ changes. The installed-build observations remain historical and unchanged.
   current authorized `adb_keys` entry. Do not tap “Revoke USB debugging
   authorizations” unless deliberately capturing the crash; re-adding a trusted
   key currently requires recovery access.
+
+## 2026-12-17 performance follow-up: game and animation scale
+
+All captures below are device-side observations from the installed
+`6.0.1 MOI10E` test build, not a newly built ROM. Raw captures are kept outside
+Git under `/home/nothingnessn/ky-evidence/`. No reboot, flash, partition write,
+kernel edit, app disable, or game-scene change was made. The temporary
+`stay_on_while_plugged_in=2` used to keep the display awake during A/B/A was
+restored to its original `0` value.
+
+| Item | Before → after / observation | Label | Evidence |
+| --- | --- | --- | --- |
+| Protected kernel sources | Touch, CPU clock-table and Kconfig hashes match `PORTING_NOTES.md` → unchanged and still matching | **DOĞRULANDI** | terminal SHA-256 capture; `PORTING_NOTES.md` |
+| Asphalt CPU load | Game GL thread ~67–71% → ~82–83% in the later sample; other threads stayed small | **DOĞRULANDI** | `top-game-initial.txt`, `top-game-followup.txt` |
+| Asphalt presentation cadence | 127 SurfaceView present timestamps over 5.7 s; interval median 50 ms, range 33.3–66.7 ms (~20 FPS median) | **GEÇİCİ DOĞRULANDI** | `asphalt-surfaceview-latency.txt` |
+| Game RAM / swap | At the captured game snapshot: MemFree 14.9 MiB, Cached 281 MiB, swap used 1.8 MiB / 128 MiB; later idle `dumpsys meminfo` reported normal status and 325 MiB Free RAM | **GEÇİCİ DOĞRULANDI** | `game-system-state.txt`, `meminfo-game.txt`, later live `dumpsys meminfo` |
+| Game crashes / BT spin | No ANR, fatal exception, game crash, or prior `HeadsetStateMac`/`epoll_pwait EINVAL` signature in the captured logcat. This is a bounded capture, not proof the issues cannot recur | **GEÇİCİ DOĞRULANDI** | `logcat-game.txt`, `top-game-initial.txt` |
+| zcache kernel warnings | 23 `WARNING:` entries clustered around kernel uptime 78–79 min, including `zbud_data`, `zcache_pampd_create`, eviction/free paths; no OOM/panic was found in this capture. UP `spin_is_locked()` reports false when `CONFIG_DEBUG_SPINLOCK` is off, so `ASSERT_SPINLOCK` warnings here do not by themselves prove an unlocked/corrupt lock. No kernel action taken | **GEÇİCİ DOĞRULANDI** | `dmesg-game.txt`; `drivers/staging/zcache/{zcache-main.c,tmem.h}`, `include/linux/spinlock_up.h` |
+| HWC | `debug.kyle.hwc=0`; 45 eligible attempts, 0 CPU copies, 45 lost frames in the cumulative counter. Left disabled/default-off; the CPU-copy experiment remains rejected | **DOĞRULANDI** | `surfaceflinger-game.txt`, later SurfaceFlinger snapshot, `HWC_DESIGN.md` |
+| Animation scale | Original effective window/transition defaults 1.0×; matched A/B/A `am start -W` medians: A1 674 ms → B 758 ms → A2 685 ms. The B run is slower, not a win; retain 0.5× only as the user's visual preference, not as a performance fix | **GEÇİCİ DOĞRULANDI** | `animation-ababa-cycles.txt` |
+| Animation frame summary | 1.0× first run: 84/105 janky (80.0%), p90 89 ms; 0.5× run: 84/110 janky (76.4%), p90 85 ms. Small, noisy and not enough to offset the slower B launch median; needs repeat with longer controlled interaction | **GEÇİCİ DOĞRULANDI** | `animation-baseline-settings-gfxinfo.txt`, `animation-half-settings-gfxinfo.txt` |
+| Animation settings now | Window, transition and animator duration scales are 0.5; test-only stay-awake value restored to 0. No reboot required | **DOĞRULANDI** | live `settings get global` |
+
+### Source-only tuning assessment
+
+- No low-risk memory, scheduler, or renderer runtime knob was validated as a
+  repeatable UI improvement. CPU governor remains `ondemand`; HWC remains off.
+  The 0.5× animation choice is retained for preference only.
+- The FrankenKernel commit
+  `d0e853abec2d7be79f5d9b319273a0b66046b125` is titled “Dont go below 245Mhz”
+  but changes the latency flag for the **122880 kHz CPU** table entry in
+  `acpuclock-7201.c`; it is not a GPU overclock patch. The current MSM7x27A
+  platform table in `arch/arm/mach-msm/devices-msm7x27a.c` has GPU levels
+  245.76, 200 and 100 MHz, with 245.76 MHz as the maximum. A requested 250 MHz
+  is already above that table; 300 MHz is about 22% above it. No matching board
+  voltage/thermal qualification or safe userspace-only GPU setting was
+  established. **Do not apply or build a GPU OC** without explicit approval and
+  a board-specific validation plan.
+- Before any optional package is disabled, its observed memory/service cost is
+  to be reviewed with the user. Current game-time PSS observations: Email 6.1
+  MiB, Exchange 3.6 MiB, Theme service/provider 7.3 MiB combined, Live Lock
+  Screen 2.9 MiB, Weather service 2.9 MiB, AudioFX 4.6 MiB. Email, theme,
+  weather and AudioFX services were present; none was disabled. Their aggregate
+  savings and feature side effects have not been tested, so these are a cost
+  inventory, not recommendations to disable. Core phone, messaging, SystemUI,
+  Settings, camera, RIL, Bluetooth and Wi-Fi remain untouched.
+
+### Current results and next gate
+
+| Item | Before → after | Label | Evidence |
+| --- | --- | --- | --- |
+| UI tuning | 1.0× → 0.5× chosen by preference; no measured launch-time win | **GEÇİCİ DOĞRULANDI** | `animation-ababa-cycles.txt` |
+| GPU OC proposal | stock table max 245.76 MHz → no change; 250–300 MHz remains unapproved/unvalidated | **SADECE KAYNAKTA** | `devices-msm7x27a.c`, FrankenKernel commit patch |
+| Optional app actions | no packages disabled → no change pending user review | **TEST EDİLMEDİ** | `meminfo-game.txt`, `activity-services-game.txt` |
+
+Next performance work should capture repeatable launcher/QS and app-transition
+framestats under a fixed interaction script and compare the same scene before
+and after one reversible change. Do not infer smoothness from the game's
+subjective first lap or from `am start -W` alone.
