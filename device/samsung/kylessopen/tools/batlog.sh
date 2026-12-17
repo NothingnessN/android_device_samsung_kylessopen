@@ -50,7 +50,8 @@ boot=$(readval /proc/sys/kernel/random/boot_id)
 printf 'mode=%s\nstart=%s\nboot_id=%s\nduration=%s\n' "$mode" "$start" "$boot" "$duration" > "$out/run.txt"
 printf 'epoch,uptime_s,capacity,voltage_now_uV,current_now_uA,status,temp_deciC,screen,usb_online,ac_online,wireless_online,charging_source,fg_soc,chg_current_adc,batt_fuel_current,vf_adc,cpu_kHz,boot_id\n' > "$out/samples.csv"
 snapshot start
-last=-1
+last_s=-1
+last_f=-1
 count=0
 while :; do
     now=$(date +%s)
@@ -72,12 +73,35 @@ while :; do
     # Non-destructive ring snapshot. Keep only newly timestamped relevant lines.
     # Also keep the complete latest ring in case there is a reset/driver fault.
     dmesg > "$out/dmesg-latest.tmp" 2> "$out/dmesg-error.txt"
-    awk -v last="$last" -v epoch="$now" '
-        { t=$0; sub(/^[^[]*\[/,"",t); sub(/\].*$/,"",t); t+=0;
-          if (t>last && $0 ~ /max17048|\[BATT\]|\[BATTERY\]|\[ALERT\]|[Ff][Ss][Aa]|[Ss]uspend|[Rr]esume|healthd|[Oo]ops|[Pp]anic/)
-              print "epoch=" epoch " " $0; }
-    ' "$out/dmesg-latest.tmp" >> "$out/events.txt"
-    last=$(awk '{t=$0; sub(/^[^[]*\[/,"",t); sub(/\].*$/,"",t); t+=0; if(t>m)m=t} END {printf "%.6f",m}' "$out/dmesg-latest.tmp")
+    # CM13 toybox has no awk. Compare seconds and fractions separately to
+    # avoid overflowing mksh's integer arithmetic on microsecond timestamps.
+    max_s=$last_s
+    max_f=$last_f
+    while IFS= read -r line; do
+        case "$line" in *\[*\]*) ;; *) continue ;; esac
+        stamp=${line#*\[}
+        stamp=${stamp%%\]*}
+        stamp=${stamp##* }
+        case "$stamp" in *.*) ;; *) continue ;; esac
+        sec=${stamp%%.*}
+        frac=${stamp#*.}
+        case "$sec:$frac" in *[!0-9:]*|:*|*:) continue ;; esac
+        if [ "$sec" -gt "$last_s" ] ||
+            { [ "$sec" -eq "$last_s" ] && [ "$frac" -gt "$last_f" ]; }; then
+            case "$line" in
+                *max17048*|*\[BATT\]*|*\[BATTERY\]*|*\[ALERT\]*|\
+                *[Ff][Ss][Aa]*|*[Ss]uspend*|*[Rr]esume*|*healthd*|*[Oo]ops*|*[Pp]anic*)
+                    printf 'epoch=%s %s\n' "$now" "$line" >> "$out/events.txt" ;;
+            esac
+        fi
+        if [ "$sec" -gt "$max_s" ] ||
+            { [ "$sec" -eq "$max_s" ] && [ "$frac" -gt "$max_f" ]; }; then
+            max_s=$sec
+            max_f=$frac
+        fi
+    done < "$out/dmesg-latest.tmp"
+    last_s=$max_s
+    last_f=$max_f
     mv "$out/dmesg-latest.tmp" "$out/dmesg-latest.txt"
     count=$((count + 1))
     if [ $((count % 10)) = 0 ]; then snapshot "$count"; fi

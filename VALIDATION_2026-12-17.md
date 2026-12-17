@@ -143,7 +143,12 @@ Ayrılmış bitler yorumlanmadı.
 
 Son USB koşusu 187 sn, 7 örnek: %99→100, 4,303750–4,343750 V, 31°C,
 ekran açık, usb_online=1, current_now=NA. %15→%40–60 olayı yok; deşarj/uyku
-akımı hesaplanamaz. Betik wakelock almadan çalıştı.
+akımı hesaplanamaz. Betik wakelock almadan çalıştı. Son kontrol ROM'da awk
+olmadığını gösterdi: önceki koşuda CSV/tam dmesg var, artımlı events dosyası
+boştu. Ayrıştırıcı ek bağımlılık gerektirmeyen shell koduna dönüştürüldü;
+önceki ham dmesg korunuyor. Son betik cihazda sınandı: iki örnek arası 30 sn,
+iki olay grubu, toplam 524 eşsiz olay satırı; ikinci gruptaki kernel zamanları
+ilk gruptan yeni. Wakelock alınmadı; USB takılı olduğundan deşarj testi değil.
 
 ### Kernel önerileri — uygulanmadı; kullanıcı kararı gerekli
 
