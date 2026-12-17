@@ -1,6 +1,6 @@
 # GT-S7560 HWC feasibility decision
 
-**Decision: C for this source revision.** Do not install or advertise a HWC module yet. This is a safety and evidence decision, not a claim that the MSM7x27A lacks all useful display hardware. Revisit option A (the matching legacy Qualcomm HAL) after its MDP/copybit and buffer-retirement paths are checked against this kernel. Confidence that a HWC could be made to work: **medium**. Confidence that it would improve launcher frame times: **low**. No ROM or kernel build, phone test, flash, or reboot was done for this review.
+**Interim decision: no HWC implementation is approved by the available evidence.** This is not option C: MDP3.03 and `MSMFB_BLIT` exist in the kernel source, so the evidence does not support concluding that HWC cannot help. Option A remains plausible but requires a source/API/ioctl/fence audit before it can be selected and implemented. Option B's framebuffer-only form would not offload GLES composition, and its optional copybit path has the same unproven retirement requirements. The requested final A/B/C selection and module implementation remain open. Confidence that a HWC could be made to work: **medium**. Confidence that it would improve launcher frame times: **low**. No ROM or kernel build, phone test, flash, or reboot was done for this review.
 
 Status labels used below: **VERIFIED** means checked directly in the named source tree or recorded test artifact; **TEMPORARILY VERIFIED** means a result on the prior installed build only; **SOURCE-ONLY** means a source inspection or change, not a built/runtime result; **NOT TESTED** means no evidence is available.
 
@@ -36,7 +36,7 @@ Status labels used below: **VERIFIED** means checked directly in the named sourc
 | --- | --- |
 | **A. Adapt CAF msm7x27a HWC + copybit** | Closest to the CM11 product configuration and uses the legacy HWC 1.0 path. However, the CM13-Y300 CAF tree is ION/sync-era and is not a drop-in match. Porting the legacy implementation requires auditing each ioctl, pixel format, MDP3 block, genlock handoff, `set()` swap, and power transition. The available source and kernel config do not demonstrate safe source retirement. **Deferred.** |
 | **B. Write minimal HWC v1.x** | A framebuffer-target-only HWC 1.0 can still route GLES composition through one EGL swap and framebuffer post; it does not offload layer composition and has no evidenced frame-time benefit. Adding copybit/MDP would require solving the same buffer-retirement problem as A. A 1.1 implementation would additionally promise native-fence behavior the kernel does not provide. **Rejected for this revision.** |
-| **C. Do not add HWC yet** | Preserves the known framebuffer/GLES composition path and avoids claiming an unmeasured accelerator. It does not prove HWC is useless: the legacy CM11 configuration and MDP blit ioctl make option A worth a separate, instrumented follow-up. **Chosen.** |
+| **C. Conclude HWC cannot help** | Not supported by the reviewed evidence. The presence of MDP3.03, an `MSMFB_BLIT` handler, and the CM11 HWC/copybit product selection leave a plausible offload path. This option cannot be selected without further evidence. |
 
 ## Benefit, risks, and confidence
 
@@ -50,7 +50,7 @@ Status labels used below: **VERIFIED** means checked directly in the named sourc
 
 ## Revisit gate and measurement plan
 
-No `debug.kyle.hwc` property is added because no HWC is shipped by this decision. Pure GLES remains the only composition path. A property cannot make an absent HAL appear or turn a no-op HAL into an accelerator.
+No `debug.kyle.hwc` property is added while no HWC implementation has been selected or reviewed. The current source path remains GLES composition. A property cannot make an absent HAL appear or turn a no-op HAL into an accelerator.
 
 If option A is proposed later, first add a HWC 1.0 implementation behind a default-off runtime switch, preserve `TARGET_NO_HW_VSYNC=true`, and prove `set()` performs exactly one swap/post. Only then run on the same installed build and same device state:
 
@@ -59,7 +59,7 @@ If option A is proposed later, first add a HWC 1.0 implementation behind a defau
 3. **A/off repeat:** return to off and repeat. Compare A/B/A distributions; reject a claimed gain if the two A runs drift materially or if memory, CPU, missed frames, or stability regress.
 4. Check tearing, black/flickering layers, lockscreen and Quick Settings wallpaper, camera preview/capture, video playback, rotation, and repeated screen off/on. Capture logs for any first failure. Do not test encryption.
 
-**NOT TESTED:** this is a future protocol, not a current HWC A/B test. No measurements can be taken with HWC on until an implementation passes source, compile, and buffer-retirement review.
+**NOT TESTED:** this is a future protocol, not a current HWC A/B test. No measurements can be taken with HWC on until an implementation passes source, compile, and buffer-retirement review. The protocol does not close the requested design decision.
 
 ## Source locations reviewed
 

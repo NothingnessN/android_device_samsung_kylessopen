@@ -329,11 +329,12 @@ status vocabulary used in `HWC_DESIGN.md`.
   MDP DMA2 uses `MDP_DMA_P_DONE`, but its killable wait result is ignored and
   panel/busy paths can skip a transfer. These interfaces establish available
   source paths, not safe HWC retirement.
-- **SOURCE-ONLY decision:** no HWC HAL or property switch is added in this
-  revision. A framebuffer-only HWC would retain GLES composition and has no
-  measured benefit. A CAF copybit/overlay implementation needs additional
-  format, synchronization, and DMA ownership proof. The evidence and risks are
-  in [`HWC_DESIGN.md`](HWC_DESIGN.md).
+- **SOURCE-ONLY interim status:** no HWC HAL or property switch is added in
+  this revision. A framebuffer-only HWC would retain GLES composition and has
+  no measured benefit. A CAF copybit/overlay implementation needs additional
+  format, synchronization, and DMA ownership proof. Since MDP3.03 and
+  `MSMFB_BLIT` exist, the evidence does not establish option C (that HWC cannot
+  help); the requested A/B/C choice remains open. See [`HWC_DESIGN.md`](HWC_DESIGN.md).
 - **NOT TESTED:** MDP copybit/overlay latency and correctness on the panel,
   HWC power/blank handling, HWC on/off A/B/A frame statistics, and tearing or
   camera/video regressions. Since this build contains no HWC, there is no
