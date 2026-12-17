@@ -42,7 +42,7 @@ sudo chattr +C /srv/android
 
 ### 1.2 `repo` on the host, Docker for the build only
 
-The current `repo` launcher requires Python 3.6+, Ubuntu 16.04 has 3.5, and modern `repo` intentionally refuses old interpreters. The host has Python 3.14, so run `repo init`/`repo sync` on CachyOS and use the container only for `make`.
+The current `repo` launcher requires Python 3.6+ and modern `repo` intentionally refuses old interpreters. The host has Python 3.14, so run `repo init`/`repo sync` on CachyOS and use the container only for `make`.
 
 ```bash
 sudo pacman -S --needed repo git curl rsync
@@ -53,33 +53,37 @@ If `repo` is not packaged, install the launcher per-user instead: `mkdir -p ~/bi
 
 ### 1.3 Build container (no source inside, only toolchain)
 
-`ubuntu:16.04` repositories now live on `old-releases.ubuntu.com`, so the Dockerfile rewrites the sources first. It installs `python` (which is 2.7 on 16.04) as well as `python2.7`, so `python --version` works for the CM13 build tools.
+Use the existing `cm13build:14.04` Ubuntu 14.04 image. Do not rebuild or replace the image for the HWC-only build.
 
 ```bash
-mkdir -p ~/docker/cm13
-cat > ~/docker/cm13/Dockerfile <<'EOF'
-FROM ubuntu:16.04
-RUN sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list \
- && apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      build-essential git gnupg flex bison gperf curl zip unzip rsync bc cpio file \
-      libxml2-utils xsltproc gcc-multilib g++-multilib libc6-dev-i386 \
-      lib32z1-dev lib32ncurses5-dev libncurses5-dev zlib1g-dev libssl-dev \
-      libgl1-mesa-dev libx11-dev liblz4-tool openjdk-8-jdk python python2.7 \
- && rm -rf /var/lib/apt/lists/*
-ENV LANG=C.UTF-8
-EOF
-docker build -t cm13build:16.04 ~/docker/cm13
+docker image inspect cm13build:14.04
 ```
 
 Run it **as your own UID** so files under `/srv/android` remain yours:
 
 ```bash
-docker run --rm -it -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v /srv/android:/srv/android -w /srv/android/cm13 cm13build:16.04 bash
+docker run --rm -it \
+  -u "$(id -u):$(id -g)" \
+  -e HOME=/srv/android/home -e USER=builder \
+  -v /srv/android:/srv/android \
+  -w /srv/android/cm13 \
+  cm13build:14.04 bash
 ```
 
-Inside the container verify the toolchain once: `java -version` (1.8), `python --version` (2.7), `gcc --version`.
+Inside the container verify the toolchain once: `java -version`, `python --version`, and `gcc --version`.
+
+For the approved HWC-only build, use the non-interactive command below. It
+builds only the module with two jobs; it does not add the module to the product
+package list or run a full ROM/kernel build:
+
+```bash
+docker run --rm \
+  -u "$(id -u):$(id -g)" \
+  -e HOME=/srv/android/home -e USER=builder \
+  -v /srv/android:/srv/android \
+  -w /srv/android/cm13 \
+  cm13build:14.04 bash -lc 'source build/envsetup.sh && lunch cm_kylessopen-userdebug && mmm device/samsung/kylessopen/display-legacy/libhwcomposer -j2'
+```
 
 ### 1.4 Trim manifest (audited against the build system)
 
@@ -141,8 +145,8 @@ The default remote is `github` with `fetch=".."`, which resolves `name` to `http
 mkdir -p /srv/android && df -h /srv/android && df -i /srv/android
 sudo chattr +C /srv/android
 
-# 2 [data ~0.6-1 GB] Build the toolchain image (or start this in parallel with 3-5).
-docker build -t cm13build:16.04 ~/docker/cm13
+# 2 [no data] Verify the existing Ubuntu 14.04 build image.
+docker image inspect cm13build:14.04
 
 # 3 [no data] Install repo on the host if missing.
 sudo pacman -S --needed repo git curl rsync

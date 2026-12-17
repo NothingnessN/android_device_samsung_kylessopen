@@ -364,7 +364,10 @@ changes. The installed-build observations remain historical and unchanged.
 - **VERIFIED (compile):** the HWC source passes an ARM GCC 4.9 syntax-only
   compile with `-Wall -Wextra -Werror` using CM13 `system/core`,
   `hardware/libhardware`, EGL, and the device/kernel headers.
-- **NOT TESTED:** module linking/build, install/rollback ZIPs, handset runtime,
-  CPU-copy timing, the A/B/A launcher/Settings comparison, blank/wake, and
-  visual regressions. No kernel source was changed and no baseline build was
-  started.
+- **VERIFIED (build):** the HWC-only module linked in the Ubuntu 14.04
+  `cm13build:14.04` container. The resulting ARM ELF32 module and install and
+  rollback ZIPs are in scratch storage; hashes and dependencies are recorded in
+  the handoff. No binary or raw build log was added to Git.
+- **NOT TESTED:** handset runtime, CPU-copy timing, the A/B/A launcher/Settings
+  comparison, blank/wake, and visual regressions. No kernel source was changed
+  and no full ROM/kernel baseline build was started.

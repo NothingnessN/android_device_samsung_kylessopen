@@ -43,7 +43,7 @@ This CPU path can be slower than GLES and may hold a genlock lock while copying 
 
 ## Install and runtime switch
 
-The install/rollback package builder is `device/samsung/kylessopen/tools/build-hwc-zips.sh`. The actual install ZIP needs the built ARM module and cannot be finalized before the authorized HWC-only `mmm` build.
+The install/rollback package builder is `device/samsung/kylessopen/tools/build-hwc-zips.sh`. After the HWC-only `mmm` build, keep the ARM module and generated ZIPs in scratch storage; do not add binaries to Git.
 
 ```sh
 adb shell setprop debug.kyle.hwc 0   # GLES passthrough
@@ -68,6 +68,6 @@ Visual checks: tearing; black/flickering layers; lockscreen and Quick Settings b
 | HWC 1.0 source and CPU-only wiring | **SOURCE-ONLY** | `libhwcomposer/hwc-reference.cpp`, `device.mk`, `BoardConfig.mk` |
 | MDP drain ownership | **VERIFIED: insufficient under interruption/failure** | Kernel references listed above |
 | ARM syntax check | **VERIFIED** | ARM GCC 4.9 `-fsyntax-only -Wall -Wextra -Werror -std=gnu++11` against CM13 `system/core`/`libhardware`/EGL and device/kernel headers |
-| HWC `mmm` build | **NOT TESTED** | Requires owner approval |
-| Install and rollback ZIPs | **NOT TESTED** | Need built `hwcomposer.msm7x27a.so` |
+| HWC `mmm` build | **VERIFIED** | Ubuntu 14.04 `cm13build:14.04`; HWC-only `mmm`, `-j2` |
+| Install and rollback ZIPs | **VERIFIED (BUILT)** | Generated in scratch storage; handset installation remains untested |
 | CPU microbenchmark and A/B/A | **NOT TESTED** | Requires installation and handset run |
