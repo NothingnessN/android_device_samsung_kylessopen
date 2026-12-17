@@ -23,7 +23,7 @@ The labels below identify the originating requested fix. **OTHER** items are pre
 | `system/core` | **0008 + OTHER** | 0008 bounded `LogKlog` parser; init change calls `security_setenforce(false)`; two trailing whitespace-only lines. The init change forces permissive mode independently of the kernel command line and is intentionally called out for build review. `system-patches/replay/system-core.patch`. |
 | `system/netd` | **0002 + OTHER** | UID-range route-rule fallback and route diagnostics; removes `wowlan_triggers=any` from generated SoftAP hostapd config. `system-patches/replay/system-netd.patch`. |
 | `system/vold` | **0001** | Uses the kernel-supported five-field software dm-crypt table. Do not run encryption tests. `system-patches/replay/system-vold.patch`. |
-| `build` | **OTHER: TWRP ZIP marker** | Adds `ui_print("ERNOBUILDS");` as the first generated OTA updater-script command. `system-patches/replay/build-releasetools-ernobuilds.patch`. |
+| `build` | **OTHER: TWRP ZIP marker** | Adds `ui_print("NothingnessN");` as the first generated OTA updater-script command. `system-patches/replay/build-releasetools-nothingnessn.patch`. |
 
 ### Device and proprietary source inputs
 

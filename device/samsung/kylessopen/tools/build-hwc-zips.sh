@@ -34,7 +34,7 @@ make_package() {
     (cd "$dir" && zip -q -r "$outdir/kylessopen-hwc-$name.zip" .)
 }
 
-install_script='ui_print("ERNOBUILDS");
+install_script='ui_print("NothingnessN");
 assert(getprop("ro.product.device") == "kylessopen");
 ui_print("Installing GT-S7560 CPU HWC 1.0 (MDP disabled)");
 mount("ext4", "EMMC", "/dev/block/mmcblk0p16", "/system");
@@ -43,7 +43,7 @@ set_perm(0, 0, 0644, "/system/lib/hw/hwcomposer.msm7x27a.so");
 unmount("/system");
 ui_print("Install complete. Reboot Android, then use debug.kyle.hwc=0/1.");'
 
-rollback_script='ui_print("ERNOBUILDS");
+rollback_script='ui_print("NothingnessN");
 assert(getprop("ro.product.device") == "kylessopen");
 ui_print("Removing GT-S7560 CPU HWC 1.0");
 mount("ext4", "EMMC", "/dev/block/mmcblk0p16", "/system");

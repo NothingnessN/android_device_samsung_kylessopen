@@ -366,8 +366,16 @@ changes. The installed-build observations remain historical and unchanged.
   `hardware/libhardware`, EGL, and the device/kernel headers.
 - **VERIFIED (build):** the HWC-only module linked in the Ubuntu 14.04
   `cm13build:14.04` container. The resulting ARM ELF32 module and install and
-  rollback ZIPs are in scratch storage; hashes and dependencies are recorded in
-  the handoff. No binary or raw build log was added to Git.
+  rollback ZIPs are in `/tmp/opencode/kylessopen-hwc-artifacts/`. Both ZIPs
+  pass `unzip -t`; their updater scripts start with
+  `ui_print("NothingnessN");`. No binary or raw build log was added to Git.
+- **SHA-256:** module
+  `8e98816ecca6bc9151a10e72192bf2fb61b68e72c9b9fc277ad95a9216be786e`;
+  install ZIP
+  `53af51ebf7b8e4e23867f99dae78a05503df97208a0eaf28bb9385552604820b`;
+  rollback ZIP
+  `d8bbe5e922948c705abf62d413f99afc0511d76a029df0f87c24291151f1b439`.
+  The checksum file is `SHA256SUMS` in that scratch directory.
 - **NOT TESTED:** handset runtime, CPU-copy timing, the A/B/A launcher/Settings
   comparison, blank/wake, and visual regressions. No kernel source was changed
   and no full ROM/kernel baseline build was started.

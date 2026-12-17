@@ -12,8 +12,8 @@ The snapshots are pinned to the base commit IDs recorded in
 retrieved from the owner's local system dump with the device tree's
 `extract-files.sh`; no binary or device identifier is included here.
 
-`build-releasetools-ernobuilds.patch` makes generated OTA updater scripts print
-`ERNOBUILDS` as their first command. Check the resulting ZIP's
+`build-releasetools-nothingnessn.patch` makes generated OTA updater scripts print
+`NothingnessN` as their first command. Check the resulting ZIP's
 `META-INF/com/google/android/updater-script` before using TWRP.
 
 After `extract-files.sh`, run the camera blob patcher before the build. It

@@ -26,7 +26,7 @@ system/bt ad7555c9d783be7e360de0edf114f3da8da70b5f system-patches/replay/system-
 system/core b4d2495b2bfbe47341cbbe43008ade12d61bee4a system-patches/replay/system-core.patch
 system/netd a178f137f9ab96f79b9c676983036b0c2143b61e system-patches/replay/system-netd.patch
 system/vold 1674b6b7976c2faadf87ea6672c8172ff26d4571 system-patches/replay/system-vold.patch
-build 6790849aa542d63814e87bc2f5d64fab4c8ff94b system-patches/replay/build-releasetools-ernobuilds.patch'
+build 6790849aa542d63814e87bc2f5d64fab4c8ff94b system-patches/replay/build-releasetools-nothingnessn.patch'
 
 # Validate every project and patch before changing any checkout.
 printf '%s\n' "$entries" | while read -r project base patch; do

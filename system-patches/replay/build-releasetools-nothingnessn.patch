@@ -7,7 +7,7 @@ index 0000000..0000000 100644
      path for the binary instead of input_zip."""
 
      self.UnmountAll()
-+    self.script.insert(0, 'ui_print("ERNOBUILDS");')
++    self.script.insert(0, 'ui_print("NothingnessN");')
 
      common.ZipWriteStr(output_zip, "META-INF/com/google/android/updater-script",
                         "\n".join(self.script) + "\n")
