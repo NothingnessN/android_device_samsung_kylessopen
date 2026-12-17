@@ -174,7 +174,8 @@ governor ondemand, render_dirty_regions true. Geri alma:
 `sh /data/local/tmp/kyvalidation-20261217/rollback.sh`.
 Önceki Camera2 denemelerinde üst üste mount var; eski rollback tüm katmanları
 kaldırmayı garanti etmiyor. Geçici mount'lar normal reboot'ta kaybolur;
-kullanıcı hazır olmadan reboot yapılmadı. Bu devamda PC BT ayarı değişmedi.
+kullanıcı hazır olmadan reboot yapılmadı. İlk takipte PC BT ayarı değişmedi;
+aşağıdaki devamda geçici keşif görünürlüğü açılıp geri getirildi.
 
 USB'siz koşu şimdi başlatılmadı. Araç `device/samsung/kylessopen/tools/batlog.sh`
 ürüne kurulmaz. Sleep wakelock almaz; awake kontrolü en çok 30 dk tutar.
@@ -203,3 +204,84 @@ BT otomatik ON, gerçek keşif/eşleştirme, üç kapat/aç ve boşta CPU/Looper
 logd kernel okuyucu açık test; aynı launcher/Ayarlar kare ölçümü; Wi-Fi/microSD;
 duyulabilir zil/kulaklık; normal PIN kilitle/aç; USB'siz batarya.
 Şifreleme test edilmez. Aşama 3 kararlılık kullanıcıya sorulmadan başlatılmaz.
+
+## Aynı gün devam: kaynak düzeltmesi ve karşı testler
+
+Kanıtlar artık kalıcı `~/ky-evidence/` altında: önceki iki dizinin kopyaları ve
+`session-20261217`. Ham dosyalar, adresler, modem tanımlayıcıları ve binary'ler
+depoya alınmadı. Bu devamda da ROM/kernel derlenmedi, reboot/flash yapılmadı.
+
+| Alan | Etiket ve ek sonuç |
+| --- | --- |
+| BT HCI/keşif | **GEÇİCİ DOĞRULANDI**: HCI başlatma ve inquiry complete status=0; görünür PC ile denemede inquiry result yok. PC de telefonu keşfetmedi. Gerçek keşif/eşleştirme sorunu açık. |
+| BT fd/CPU | **TEST EDİLEMEDİ**: 35 sn ptrace koşusunda eventpoll kapama yakalanmadı; 256 close giriş/çıkış kaydı var. Aynı koşuda eski EINVAL döngüsü yok; sonraki boşta BT CPU %0, toplam user/system %1+%1. Kök neden kesinleşmedi. |
+| btmac | **SADECE KAYNAKTA**: başarısız NV okumasında çıktı üretmeme, sıfır/multicast adres reddi, fd=0 kabulü, erken çıkışta close ve kısa yazma kontrolü. Yeni build dizinindeki aynı dosyaya eşitlendi; kurulu btmac ve kayıtlı adres değiştirilmedi. |
+| RIL provenance | **GEÇİCİ DOĞRULANDI**: çalışan libcm/QCRIL SHA-256 çifti önceki geçici çiftle aynı; iki vendor ağacındaki KitKat çiftinden farklı. Yeni build'in aynı davranışı vereceği gösterilmedi; bloblar değiştirilmedi. |
+| Grafik A/B/A | **GEÇİCİ DOĞRULANDI**: aynı Ayarlar hareketleri, her koşu 120 kare. render_dirty_regions true/false/true ortanca 73,09/67,72/68,84 ms; p90 95,25/93,91/93,38 ms. False için tekrarlanabilir fayda yok; true geri yüklendi. |
+| Batarya I2C önerisi | **SADECE KAYNAKTA**: uygulanmamış 0009 kernel önerisi hazır; hata enjeksiyonlu çıkarılmış işlev testleri geçti. Yüzde sıçramasının nedeni veya cihazda çözümü kanıtlanmadı. |
+| Kamera/Browser açılışı | **GEÇİCİ DOĞRULANDI**: Kamera intent'i CameraActivity'yi resumed yaptı; Browser HTTPS sayfasındaki Example Domain metni UI ağacında okundu. Yeni çekim, kayıt sonrası davranış veya görsel kalite kanıtı değil. |
+
+btmac testi gerçek kaynak dosyasını host ASan/UBSan altında derleyip NV hata,
+sıfır/multicast veri, ters byte sırası, fd=0 ve mevcut dosyayı koruma yollarını
+sınadı. ARM GCC 4.9/Android-21 tek dosya derlemesi `-Wall -Wextra -Werror` ile
+geçti; ARM derlemesi gerçek system/core başlıklarıyla da geçti.
+Link/ROM/boot testi değil. Mevcut adres dosyası boş değilse korunur;
+yama eski bozuk adresi kendiliğinden düzeltmez. Denetleyicinin bildirdiği adresin
+uygunsuz olması ayrıca açık; bu yardımcıdan geldiği kanıtlanmadı.
+
+İkinci 35 sn ptrace koşusu kapat/aç sırasında 130 close giriş/çıkış kaydı ve
+altı epoll kapanışı yakaladı. Beşi `Looper::~Looper` → `RefBase::decStrong`
+yoluna çözüldü; kurulu libutils ile yerel sembollerin Build ID'si eşleşti.
+Bu normal kapanışlarla eski canlı Looper fd'sinin kaybı aynı olay olarak
+gösterilemedi. Altıncı kapanış BT native stack'indeydi; rastgele stack word'lerini
+tam unwind kabul etmek doğru değil. BT sonradan state=12/ON'a geri doğrulandı.
+
+BT denemesi eşleşmiş cihaz eklemedi. PC başlangıç durumu powered=yes,
+discoverable=no, pairable=yes, discovering=no olarak geri doğrulandı. Telefonda
+tarama iptal edildi, başlangıçtaki ON korundu. HCI için yeni kalıcı snoop ayarı
+açılmadı; dumpsys içindeki bellek özeti çözüldü. UART/bluesleep BT açıkken etkin
+kaldı; eski OFF anlık görüntüsü kapanış geçişine rastladığından uyku farkını
+kanıtlamıyor.
+
+İki videoda video paket aralığı ortancası yaklaşık 33 ms, maksimum yaklaşık
+66 ms; 200 ms üzeri boşluk yok. Eski klibin 5,898 sn ses/video bitiş farkının
+kayıt başlangıcı, HAL zamanı veya stop kuyruğundan hangisine ait olduğu bu
+veriyle belirlenemedi. 0009 sistem yaması DTS birikimi için ayrı kalır; süre
+farkını çözmüş sayılmaz. Fiziksel ses/görüntü senkronu ve yeni build testi gerekli.
+
+Yerel `kylessopen-s7560/device/device/...` kopyası gerçek KitKat HWC çalışma
+referansı değil: erken CM13 bring-up dosyaları içeriyor ve display-legacy yok.
+Buradan KitKat akıcılığına ilişkin sonuç çıkarılmadı. Mevcut PMEM/gralloc ve
+HWC/fence yoluna kanıtsız değişiklik yapılmadı.
+
+Ardından [gerçek CM11 referansı](https://github.com/KylessPAC/android_device_samsung_kylessopen/tree/666fc991859d2e119d021d88fd8454b8f4e82fcd)
+salt okunur alındı. BoardConfig'te legacy display ve TARGET_NO_HW_VSYNC=true,
+system.prop'ta üç framebuffer var; güncel ağaçtaki bu seçimlerle aynı.
+Bu karşılaştırma tek başına HWC/GLES çalışma maliyetini veya KitKat FPS'ini ölçmez.
+Son cihaz SurfaceFlinger dökümü Adreno 200 GLES2, 60 Hz yapılandırma, üç
+480×800 framebuffer ve HWC modülü olmadığını gösteriyor. 60 Hz yapılandırma
+ölçülmüş uygulama FPS'i değildir; düşük kare süreleri iddiası için kullanılamaz.
+
+Referans `prebuilt/system/etc/init.bt.sh` önce `bccmd ... psload -r` ile
+CSR yapılandırmasını yüklüyor, ardından 3 Mbaud/flow-control BCSP attach yapıyor.
+PS dosyası RF yamaları, 19,2 MHz analog saat, uyku ve UART host-wake anahtarları
+içeriyor. Güncel `libbt-vendor/bt_hardware.c` ise 115200 BCSP kuruyor; PS yükleme
+yolu yok. `BT_VND_OP_FW_CFG` yalnız bridge hazır olmasına bakarak success dönüyor.
+Ayrıca `bt_vendor_local_bdaddr` yalnız saklanıyor; denetleyiciye uygulayan kod yok.
+**SADECE KAYNAKTA** doğrulanan bu eksikler, HCI hazır görünürken RF keşfinin
+çalışmaması ve UART/bluesleep kilitleri için adaydır; kesin kök neden değildir.
+btmac dosya düzeltmesi bu iki eksikliği çözmez.
+
+Sonraki BT çalışması CSR BCCMD kanalında cevap/status denetimli, zaman sınırlı
+RAM yapılandırmasını, reset/yeniden BCSP bağlantısını ve doğrulanmış cihaz
+adresini kapsamalı. Referansın sabit adresi kopyalanmamalı; flash PS store/NV
+yazılmamalı. Baud ve flow-control geçişi iki uçta birlikte tasarlanmalı; RF
+başarısı karşı cihazla, uyku davranışı USB'siz ölçülmeden kalıcı çözüm denmemeli.
+Bu devamda PS/RF anahtarı yazılmadı, yeni firmware/config dosyası kurulmadı.
+
+Kernel önerisinin kapsamı, probe başarısızlığı, bayat değer ve alert wakelock
+riskleri [KERNEL_PATCHES.md](KERNEL_PATCHES.md) içinde. Kernel kaynağına uygulama
+ayrı kullanıcı kararı gerektirir; dokunmatik/OC/Kconfig/defconfig korunmuştur.
+Yeni tanı dosyaları cihaz defterine, özellik geri yükleme rollback.sh'ye eklendi.
+Önceki bind mount'lar ve logd.klogd=false hâlâ geçici; katmanlı kamera mount
+uyarısı geçerlidir. Yeni kalıcı /system dosyası eklenmedi, boyut farkı ölçülmedi.
