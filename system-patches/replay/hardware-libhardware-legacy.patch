@@ -1,0 +1,30 @@
+diff --git a/wifi/Android.mk b/wifi/Android.mk
+index 7fa595c..41acfae 100644
+--- a/wifi/Android.mk
++++ b/wifi/Android.mk
+@@ -1,5 +1,9 @@
+ # Copyright 2006 The Android Open Source Project
+ 
++ifeq ($(TARGET_DEVICE),kylessopen)
++LOCAL_CFLAGS += -DKYLESSOPEN_ATH6KL
++endif
++
+ ifdef WIFI_DRIVER_MODULE_PATH
+ LOCAL_CFLAGS += -DWIFI_DRIVER_MODULE_PATH=\"$(WIFI_DRIVER_MODULE_PATH)\"
+ endif
+diff --git a/wifi/wifi.c b/wifi/wifi.c
+index 6f7e105..e03d7ee 100644
+--- a/wifi/wifi.c
++++ b/wifi/wifi.c
+@@ -1150,6 +1150,11 @@ int wifi_change_fw_path(const char *fwpath)
+ 
+     if (!fwpath)
+         return ret;
++#ifdef KYLESSOPEN_ATH6KL
++    // AR6003 uses a single firmware image and has no wlan/fwpath parameter.
++    if (!strcmp(fwpath, "sta") || !strcmp(fwpath, "ap") || !strcmp(fwpath, "p2p"))
++        return 0;
++#endif
+     fd = TEMP_FAILURE_RETRY(open(WIFI_DRIVER_FW_PATH_PARAM, O_WRONLY));
+     if (fd < 0) {
+         ALOGE("Failed to open wlan fw path param (%s)", strerror(errno));

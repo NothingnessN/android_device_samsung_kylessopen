@@ -1,0 +1,27 @@
+diff --git a/bta/ag/bta_ag_cmd.c b/bta/ag/bta_ag_cmd.c
+index f45384f8..0d130e69 100644
+--- a/bta/ag/bta_ag_cmd.c
++++ b/bta/ag/bta_ag_cmd.c
+@@ -611,8 +611,13 @@ static BOOLEAN bta_ag_parse_cmer(char *p_s, char *p_end, BOOLEAN *p_enabled)
+ 
+     for (i = 0; i < 4; i++, p_s = p + 1)
+     {
++        if (p_s > p_end)
++            return FALSE;
++
+         /* skip to comma delimiter */
+         for (p = p_s; p < p_end && *p != ',' && *p != 0; p++)
++        {
++        }
+ 
+         /* get integer value */
+         if (p > p_end)
+@@ -761,6 +766,8 @@ static tBTA_AG_PEER_CODEC bta_ag_parse_bac(tBTA_AG_SCB *p_scb, char *p_s,
+     {
+         /* skip to comma delimiter */
+         for (p = p_s; p < p_end && *p != ',' && *p != 0; p++)
++        {
++        }
+ 
+         /* get integre value */
+         if (p > p_end)

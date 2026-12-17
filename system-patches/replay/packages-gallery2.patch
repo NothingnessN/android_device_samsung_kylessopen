@@ -1,0 +1,21 @@
+diff --git a/src/com/android/gallery3d/app/PhotoPage.java b/src/com/android/gallery3d/app/PhotoPage.java
+index dd27f2689..c177094ba 100755
+--- a/src/com/android/gallery3d/app/PhotoPage.java
++++ b/src/com/android/gallery3d/app/PhotoPage.java
+@@ -16,6 +16,8 @@
+ 
+ package com.android.gallery3d.app;
+ 
++import android.provider.MediaStore;
++
+ import android.annotation.TargetApi;
+ import android.app.ActionBar.OnMenuVisibilityListener;
+ import android.app.Activity;
+@@ -1295,6 +1297,7 @@ public abstract class PhotoPage extends ActivityState implements
+             Intent intent = new Intent(Intent.ACTION_VIEW)
+                     .setDataAndType(uri, "video/*")
+                     .putExtra(Intent.EXTRA_TITLE, title)
++                    .putExtra(MediaStore.EXTRA_FINISH_ON_COMPLETION, false)
+                     .putExtra(MovieActivity.KEY_TREAT_UP_AS_BACK, true);
+             activity.startActivityForResult(intent, REQUEST_PLAY_VIDEO);
+         } catch (ActivityNotFoundException e) {

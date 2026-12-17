@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Apply the two binary fixes required by the CM13 camera bring-up.
 
-Run after extracting/staging the Samsung ICS camera blobs into
-vendor/samsung/kylessopen/proprietary/legacy/system/lib[/hw].
+Run after extracting the Samsung ICS camera blobs into the generated
+vendor/samsung/kylessopen proprietary set.
 
 1. camera.msm7x27a.so
    - The blob's libexpat.so NEEDED entry is unused; the 12-byte dynstr slot
@@ -22,12 +22,25 @@ import os
 import struct
 import sys
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                    "..", "..", "..", "..",
-                    "vendor/samsung/kylessopen/proprietary/legacy/system/lib")
+def vendor_system_root(vendor_dir):
+    """Return the generated proprietary system tree selected by extraction."""
+    if not os.path.isdir(vendor_dir):
+        raise SystemExit("vendor tree does not exist: %s" % vendor_dir)
+    makefile = os.path.join(vendor_dir, "kylessopen-vendor.mk")
+    if os.path.islink(makefile):
+        target = os.path.realpath(makefile)
+        blob_set = os.path.dirname(target)
+        system = os.path.join(blob_set, "system")
+        if os.path.isdir(system):
+            return system
+    # Compatibility with the older hand-staged layout.
+    legacy = os.path.join(vendor_dir, "proprietary", "legacy", "system")
+    if os.path.isdir(legacy):
+        return legacy
+    raise SystemExit("run extract-files.sh before patching the camera blobs")
 
 
-def patch_file(path, patches):
+def patch_file(path, patches, check_only=False):
     with open(path, "rb") as f:
         data = bytearray(f.read())
     for offset, old, new, note in patches:
@@ -42,8 +55,9 @@ def patch_file(path, patches):
                              (path, offset, note, actual))
         data[offset:offset + len(old)] = new
         print("%s: patched 0x%x (%s)" % (path, offset, note))
-    with open(path, "wb") as f:
-        f.write(data)
+    if not check_only:
+        with open(path, "wb") as f:
+            f.write(data)
 
 
 def find(data, needle):
@@ -54,8 +68,25 @@ def find(data, needle):
 
 
 def main():
-    cam = os.path.join(ROOT, "hw/camera.msm7x27a.so")
-    oem = os.path.join(ROOT, "liboemcamera.so")
+    check_only = False
+    args = sys.argv[1:]
+    if args and args[0] == "--check-only":
+        check_only = True
+        args = args[1:]
+    if len(args) == 2 and args[0] == "--system-root":
+        root = os.path.abspath(args[1])
+    elif len(args) == 1:
+        root = vendor_system_root(os.path.abspath(args[0]))
+    elif len(args) == 0:
+        device_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        android_root = os.path.abspath(os.path.join(device_dir, "../../.."))
+        vendor_dir = os.path.join(android_root, "vendor/samsung/kylessopen")
+        root = vendor_system_root(vendor_dir)
+    else:
+        raise SystemExit("usage: patch_camera_blobs.py [--check-only] [vendor-dir | --system-root system-dir]")
+    lib = os.path.join(root, "lib")
+    cam = os.path.join(lib, "hw/camera.msm7x27a.so")
+    oem = os.path.join(lib, "liboemcamera.so")
 
     data = open(cam, "rb").read()
     expat = data.find(b"libexpat.so\x00")
@@ -73,7 +104,7 @@ def main():
          "unused NEEDED slot -> CM13 camera shim"),
         (hmi, b"HMI\x00", b"ZMI\x00",
          "hide the empty HAL_MODULE_INFO_SYM"),
-    ])
+    ], check_only)
 
     data = open(oem, "rb").read()
     sizes = find(data, struct.pack("<II", 2592, 1944))
@@ -83,7 +114,7 @@ def main():
         (sizes, struct.pack("<II", 2592, 1944),
          struct.pack("<II", 2560, 1920),
          "3.2 MP cap: 2592x1944 never fits the sensor"),
-    ])
+    ], check_only)
 
 
 if __name__ == "__main__":

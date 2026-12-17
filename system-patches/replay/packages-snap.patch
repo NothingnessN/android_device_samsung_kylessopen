@@ -1,0 +1,52 @@
+diff --git a/src/com/android/camera/CameraActivity.java b/src/com/android/camera/CameraActivity.java
+index 405acfeae..b7ee7bb1f 100644
+--- a/src/com/android/camera/CameraActivity.java
++++ b/src/com/android/camera/CameraActivity.java
+@@ -2011,7 +2011,12 @@ public class CameraActivity extends Activity
+             return;
+         }
+ 
+-        CameraHolder.instance().keep();
++        /*
++         * Do not keep the camera open across a module switch. The Exynos
++         * HAL leaves stale gralloc buffers behind when the kept camera is
++         * reused by the video module, which crashes mediaserver while
++         * starting the video preview.
++         */
+         closeModule(mCurrentModule);
+         setModuleFromIndex(moduleIndex);
+ 
+diff --git a/src/com/android/camera/VideoModule.java b/src/com/android/camera/VideoModule.java
+index b02b92fe6..dcb955a6b 100644
+--- a/src/com/android/camera/VideoModule.java
++++ b/src/com/android/camera/VideoModule.java
+@@ -586,21 +586,18 @@ public class VideoModule implements CameraModule,
+      }
+ 
+     // SingleTapListener
+-    // Preview area is touched. Take a picture.
++    // Preview taps adjust focus and metering, including while recording.
+     @Override
+     public void onSingleTapUp(View view, int x, int y) {
+         if (mMediaRecorderPausing) return;
+-        boolean snapped = takeASnapshot();
+-        if (!snapped) {
+-            // Do not trigger touch focus if popup window is opened.
+-            if (mUI.removeTopLevelPopup()) {
+-                return;
+-            }
++        // Do not trigger touch focus if popup window is opened.
++        if (mUI.removeTopLevelPopup()) {
++            return;
++        }
+ 
+-            // Check if metering area or focus area is supported.
+-            if ((mFocusAreaSupported || mMeteringAreaSupported) && !mSnapshotInProgress) {
+-                mFocusManager.onSingleTapUp(x, y);
+-            }
++        // A video snapshot used to consume this tap before focus could run.
++        if ((mFocusAreaSupported || mMeteringAreaSupported) && !mSnapshotInProgress) {
++            mFocusManager.onSingleTapUp(x, y);
+         }
+     }
+ 

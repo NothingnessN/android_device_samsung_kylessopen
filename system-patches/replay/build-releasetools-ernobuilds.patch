@@ -1,0 +1,13 @@
+diff --git a/tools/releasetools/edify_generator.py b/tools/releasetools/edify_generator.py
+index 0000000..0000000 100644
+--- a/tools/releasetools/edify_generator.py
++++ b/tools/releasetools/edify_generator.py
+@@ -401,7 +401,8 @@ class EdifyGenerator(object):
+     script.  If input_path is not None, it will be used as a local
+     path for the binary instead of input_zip."""
+
+     self.UnmountAll()
++    self.script.insert(0, 'ui_print("ERNOBUILDS");')
+
+     common.ZipWriteStr(output_zip, "META-INF/com/google/android/updater-script",
+                        "\n".join(self.script) + "\n")

@@ -1,0 +1,41 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 53c6325e..1cd0424b 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -83,6 +83,7 @@
+                     android:readPermission="android.permission.GLOBAL_SEARCH" />
+         </provider>
+         <activity android:name="BrowserActivity"
++                  android:hardwareAccelerated="false"
+                   android:label="@string/application_name"
+                   android:launchMode="singleTask"
+                   android:alwaysRetainTaskState="true"
+diff --git a/src/com/android/browser/BrowserActivity.java b/src/com/android/browser/BrowserActivity.java
+index 85af8af3..7ce6e1ef 100644
+--- a/src/com/android/browser/BrowserActivity.java
++++ b/src/com/android/browser/BrowserActivity.java
+@@ -64,6 +64,9 @@ public class BrowserActivity extends Activity
+                     + (icicle == null ? "false" : "true"));
+         }
+         super.onCreate(icicle);
++        if ("on7xelte".equals(android.os.Build.DEVICE)) {
++            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
++        }
+ 
+         if (shouldIgnoreIntents()) {
+             finish();
+diff --git a/src/com/android/browser/BrowserSettings.java b/src/com/android/browser/BrowserSettings.java
+index e76fa5d8..31814f20 100644
+--- a/src/com/android/browser/BrowserSettings.java
++++ b/src/com/android/browser/BrowserSettings.java
+@@ -685,6 +685,10 @@ public class BrowserSettings implements OnSharedPreferenceChangeListener,
+     // -----------------------------
+ 
+     public boolean isHardwareAccelerated() {
++        // Adreno 200 fails WebView EGL config selection on the GT-S7560.
++        if ("kylessopen".equals(android.os.Build.DEVICE)) {
++            return false;
++        }
+         if (!isDebugEnabled()) {
+             return true;
+         }

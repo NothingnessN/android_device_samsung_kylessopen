@@ -1,5 +1,11 @@
 # Framework / SystemUI patches
 
+For a clean, reproducible source replay, use
+[`../system-patches/replay/README.md`](../system-patches/replay/README.md) and
+`tools/replay-source-snapshots.sh`. The `frameworks-patches/replay/` snapshots
+preserve each complete modified framework project. Do not apply the focused
+patches below on top of those snapshots.
+
 The handoff tree contains only device, kernel and vendor sources. Changes to
 `frameworks/base` are kept here as patches and applied to the full build tree
 at `/srv/android/cm13`.

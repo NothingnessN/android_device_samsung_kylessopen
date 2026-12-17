@@ -1,5 +1,18 @@
 # System patches (vold and other system/ components)
 
+For a clean, reproducible source replay, use [`replay/README.md`](replay/README.md)
+and `tools/replay-source-snapshots.sh`. The snapshots preserve the complete
+currently modified source files, including the fixes below plus additional
+project deltas. Do not apply the focused patches below on top of those
+snapshots.
+
+The handoff's `device/samsung/kylessopen/proprietary-files.txt` is the
+authoritative source/destination list for the legacy RIL/QMI and camera files.
+After extraction, run `device/samsung/kylessopen/tools/patch_camera_blobs.py`
+to patch the two camera binaries in the local vendor tree. The generated
+`kylessopen-vendor.mk` then installs them from `/system` paths listed in that
+file; proprietary payloads are not committed.
+
 The handoff tree contains only device, kernel and vendor sources.  Changes to
 `system/vold` are kept here as patches and applied to the full build tree at
 `/srv/android/cm13`.

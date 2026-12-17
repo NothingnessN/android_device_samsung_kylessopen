@@ -76,6 +76,22 @@ $mappings
 EOF
 ) > "$staging/checksums"
 
+# Patch the two camera blobs before naming the extracted set and generating
+# PRODUCT_COPY_FILES. Hashes then describe the installed, patched payload, and
+# a repeat extraction remains idempotent instead of failing checksum checks.
+python3 "$device_dir/tools/patch_camera_blobs.py" --system-root \
+    "$staging/blobs/system" || exit 1
+
+# Refresh checksums after the camera shim/HMI and sensor-size fixes.
+(
+    cd -- "$staging/blobs"
+    while IFS=: read -r source destination; do
+        sha256sum -- "$destination"
+    done <<EOF
+$mappings
+EOF
+) > "$staging/checksums"
+
 blob_set=$(sha256sum "$staging/checksums")
 blob_path="proprietary/${blob_set%% *}"
 mkdir -p -- "$vendor_dir/proprietary"

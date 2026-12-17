@@ -1,8 +1,8 @@
 # GT-S7560 (kylessopen) CM13 build and bring-up runbook
 
-**UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. First light uses the stock CM11 Adreno 200 GLES blobs, the device-local textrel exception, a `getDisplayInfo` shim, `libstlport` from source, Kyle PMEM/ashmem gralloc and genlock, no HWC, and SELinux **permissive**; see [Chosen path for first light](PORTING_NOTES.md#chosen-path-for-first-light) and the [reference table](REFERENCE_SOLUTIONS.md). The two Yamato firmware files plus the Adreno ELFs are the graphics payload. The shim, HAL wiring and graphics product selection still need implementation. Mesa softpipe is a diagnostic fallback only.
+**UNBUILT / UNVERIFIED.** Target: `cm_kylessopen-userdebug`, Android 6.0.1, 32-bit ARM. The selected graphics experiment is a separate, default-off HWC 1.0 module; GLES/framebuffer passthrough remains the baseline when off. See [HWC_DESIGN.md](HWC_DESIGN.md). SELinux is permissive in the current source snapshot. Mesa softpipe is a diagnostic fallback only.
 
-**HWC review (SOURCE-ONLY, interim no-go):** [`HWC_DESIGN.md`](HWC_DESIGN.md) records why the current evidence does not yet select A, B, or C. The checked-in device configuration still has no HWC module; the legacy framebuffer/GLES route remains selected, with `TARGET_NO_HW_VSYNC := true` and the existing three-framebuffer setting. There is no `debug.kyle.hwc` property in this build, and no HWC on/off A/B test is possible yet. Do not use a property command from an older draft as an enable procedure.
+**HWC decision (SOURCE-ONLY):** implement option A from `HWC_DESIGN.md`: primary-display CAF copybit composition adapted to MDP3.03, default off through `debug.kyle.hwc`. Keep `TARGET_NO_HW_VSYNC := true` and three framebuffers. Buffer reuse remains gated on proven genlock, blit completion, and panel-read completion.
 
 Source milestones on the current `cm-13.0` branch: Stage 2 `03c6dc0`, Stage 3 `8424cd5`, initial Stage 4 review `c49638d`, [22-ELF ledger](BLOB_ELF_IMPORTS.md) `6746913`, [SDK-23 bionic patch](device/samsung/kylessopen/patches/bionic-adreno200-textrels.patch) `4fd4cba`, reference study `46f4f63`, reference table `b4cc650` and display evidence `ce70648`. The earlier ids `628e288`, `3173d80`, `8f5e60e`, `217de01` and `f9054eb` belonged to a pre-rebase local branch whose objects were lost when the root `.git` was deleted and restored from `origin` on 2026-12-13; they are not fetchable from GitHub. Those trees were verified identical before the loss, and the current ids above are authoritative. Compare trees, not ids. The independent KarmaKernel `cm13-port` is at `843ead6e` (tree `69f765c9cafc62df3898a6e07274ae10db059b70`, the same tree as the older `6037f0eb`). Record the actual port, kernel and platform commits for each build. Commands below run on the host or the handset as indicated; the build itself runs in the container.
 
@@ -175,9 +175,12 @@ echo SOURCE_OK
 
 `repo manifest -o` parses the local manifest locally and fails immediately on a wrong `<remove-project>` name, so step 6 is the typo gate; it does not download projects. `repo sync` itself also aborts before fetching if the manifest is invalid.
 
-### 1.6 Place the port, kernel and dump
+### 1.6 Use the existing baseline tree without modifying it
 
-All of this runs on the host; the container sees it through the `/srv/android` mount.
+`/srv/android/cm13` is the owner's active baseline checkout. Do not copy into it,
+run `rsync --delete` against it, replay snapshots into it, or otherwise modify
+it as part of this handoff. Build from its current state. Use an isolated
+temporary clone to validate source replay and installation procedures.
 
 ```bash
 TOP=/srv/android/cm13
@@ -186,18 +189,28 @@ DUMP="$HOME/kylessopen-s7560"          # existing offline dump with system/ at i
 RECORD=/srv/android/build-records/first-trial
 KERNEL_SRC="$TOP/kernel/samsung/kylessopen"
 CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
-mkdir -p "$RECORD" "$TOP/kernel/samsung"
+mkdir -p "$RECORD"
 
-# Device tree, notes and exported kernel patches from the handoff.
-rsync -a --delete "$HANDOFF/device/samsung/kylessopen/" "$TOP/device/samsung/kylessopen/"
-rsync -a "$HANDOFF"/{PORTING_NOTES.md,KERNEL_PATCHES.md,BUILD_RUNBOOK.md,REFERENCE_SOLUTIONS.md,eglsub-disasm.txt,blob-elf-*.txt,kernel-patches} "$TOP/"
-
-# KarmaKernel with its own .git, so the release suffix and tree checks work.
-test -d "$TOP/$KERNEL_SRC" || cp -a "$HANDOFF/kernel/samsung/kylessopen" "$KERNEL_SRC"
+# Read-only provenance check. Do not copy, clean, or replay into this checkout.
+git -C "$TOP" status --short --branch
 git -C "$KERNEL_SRC" rev-parse 'HEAD^{tree}'
+
 ```
 
-`$CHECK` was a `/tmp` path and may be gone after a reboot. Recreate it from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved) as shown in section 2 before building. The device tree and kernel are re-copied from the handoff every time a new commit lands, so the tree never drifts from what is documented here.
+`$CHECK` was a `/tmp` path and may be gone after a reboot. Recreate it from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved) as shown in section 2 before building. Do not replace the device tree or kernel in the active baseline checkout as part of this handoff.
+
+`SOURCE_SET_2026-12-17.md` records the platform snapshots and base commits.
+Replay them only in an isolated temporary clone at those base commits. Do not
+run the replay script against `/srv/android/cm13`. Preserve the separate kernel
+worktree state described there; do not apply the MAX17048 `0009` proposal.
+
+Run the following only from the isolated temporary clone, never from the
+owner's baseline tree:
+
+```bash
+cd "$TEMP_CLONE"
+tools/replay-source-snapshots.sh --verify "$TEMP_CLONE"
+```
 
 ## 2. Kernel provenance and Stage 3 replay
 
@@ -275,6 +288,8 @@ From `$TOP`, extract from a provisioned dump with `system/` at its root. The two
 ```bash
 cd "$TOP"
 device/samsung/kylessopen/extract-files.sh "$DUMP" || exit 1
+python3 device/samsung/kylessopen/tools/patch_camera_blobs.py \
+    "$TOP/vendor/samsung/kylessopen" || exit 1
 VENDOR_MK=vendor/samsung/kylessopen/kylessopen-vendor.mk
 test -s "$VENDOR_MK" || exit 1
 FIRMWARE_DIR="$(dirname "$(readlink -f "$VENDOR_MK")")/system/etc/firmware"
@@ -286,6 +301,12 @@ FIRMWARE_DIR="$(dirname "$(readlink -f "$VENDOR_MK")")/system/etc/firmware"
 SUMS
 ) || exit 1
 ```
+
+The expanded `proprietary-files.txt` also extracts the RIL/QMI and camera
+dependency files. `setup-makefiles.sh` rejects duplicate destination paths. The
+source-built `rild`, `libbt-vendor`, and `libcamsh` are product modules; Camera2
+is inherited from `generic_no_telephony.mk`. Confirm these makefile providers
+after extraction with the checks in `SOURCE_SET_2026-12-17.md`.
 
 Start with a fresh, absolute `OUT_DIR` so `O=` resolves correctly from the kernel directory. Before building the baseline, verify the clean Stage 3 kernel tree and rerun the protected-hash check from its root. Use the two CM13 manifest toolchains: `arm-eabi-4.8` for the kernel, `arm-linux-androideabi-4.9` for Android ARM userspace. `vendor/cm/build/tasks/kernel.mk` uses `karma_defconfig` and builds an ARM `zImage` and the configured modules. It packages the kernel in both boot and recovery. Keep `TARGET_USES_64_BIT_BINDER` unset on this product (Binder protocol 7).
 
@@ -307,6 +328,11 @@ export PATH="$JAVA_HOME/bin:$PATH"
 source build/envsetup.sh
 lunch cm_kylessopen-userdebug || exit 1
 test "$(get_build_var TARGET_DEVICE)" = kylessopen || exit 1
+test "$(get_build_var TARGET_BUILD_VARIANT)" = userdebug || exit 1
+case "$(get_build_var BOARD_KERNEL_CMDLINE)" in
+    *androidboot.selinux=permissive*) ;;
+    *) echo "expected permissive userdebug kernel command line" >&2; exit 1 ;;
+esac
 export KERNEL_TOOLCHAIN="$TOP/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin"
 export KERNEL_TOOLCHAIN_PREFIX=arm-eabi-
 CROSS_COMPILE="$KERNEL_TOOLCHAIN/$KERNEL_TOOLCHAIN_PREFIX"
@@ -388,7 +414,25 @@ stat -c '%s %n' "$PRODUCT_OUT/boot.img" "$PRODUCT_OUT/recovery.img" "$SYSTEM_IMG
     | tee "$RECORD/image-sizes.txt" || exit 1
 sha256sum "$PRODUCT_OUT/boot.img" "$PRODUCT_OUT/recovery.img" "$SYSTEM_IMG" "$SYSTEM_RAW" \
     > "$RECORD/images.sha256"
+
+# Record ext4 geometry/free space for the declared system limit.
+SYSTEM_LIMIT=1153433600
+tune2fs -l "$SYSTEM_RAW" | awk -F: '
+    /Block count:/ {gsub(/[[:space:]]/, "", $2); blocks=$2}
+    /Free blocks:/ {gsub(/[[:space:]]/, "", $2); free=$2}
+    /Block size:/ {gsub(/[[:space:]]/, "", $2); size=$2}
+    END {
+        if (!blocks || !free || !size) exit 1
+        printf "ext4_bytes=%d free_bytes=%d block_size=%d blocks=%d free_blocks=%d\n",
+               blocks*size, free*size, size, blocks, free
+    }' | tee "$RECORD/system-ext4-space.txt" || exit 1
+test "$(stat -c %s "$SYSTEM_RAW")" -le "$SYSTEM_LIMIT" || {
+    echo "expanded system image exceeds $SYSTEM_LIMIT bytes" >&2
+    exit 1
+}
 ```
+
+The device declaration is **1,153,433,600 bytes** (`BOARD_SYSTEMIMAGE_PARTITION_SIZE`). Record both the expanded ext4 image length and ext4 free bytes; the sparse ZIP/image length alone does not establish fit. Do not remove active HALs to make an over-budget image fit without measuring optional package candidates first.
 
 The limits and block paths below are declarations in `BoardConfig.mk` and the fstabs, not a measured PIT. Each image must fit both the declared limit (where set) and the verified partition capacity. Record ext4/F2FS state and capacity of cache and data separately. Build limits include 131,072-byte flash block granularity and a 16 KiB data footer reservation in the fstabs.
 

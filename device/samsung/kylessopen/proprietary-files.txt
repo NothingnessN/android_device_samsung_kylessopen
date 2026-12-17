@@ -18,3 +18,57 @@ system/lib/egl/libGLESv1_CM_adreno200.so:system/lib/egl/libGLESv1_CM_adreno200.s
 system/lib/egl/libGLESv2_adreno200.so:system/lib/egl/libGLESv2_adreno200.so
 system/lib/libgsl.so:system/lib/libgsl.so
 system/lib/libsc-a2xx.so:system/lib/libsc-a2xx.so
+
+# Legacy Qualcomm RIL/QMI dependencies used with the source-built CM13 rild.
+# Binaries are extracted locally from the owner's provisioned system dump;
+# no proprietary payload is committed to this repository.
+system/bin/netmgrd:system/bin/netmgrd
+system/bin/qmuxd:system/bin/qmuxd
+system/etc/firmware/ath6k/AR6003/hw2.1.1/athtcmd_ram.bin:system/etc/firmware/ath6k/AR6003/hw2.1.1/athtcmd_ram.bin
+system/etc/firmware/ath6k/AR6003/hw2.1.1/bdata.bin:system/etc/firmware/ath6k/AR6003/hw2.1.1/bdata.bin
+system/etc/firmware/ath6k/AR6003/hw2.1.1/fw-4.bin:system/etc/firmware/ath6k/AR6003/hw2.1.1/fw-4.bin
+system/lib/libacdapi_azi.so:system/lib/libacdapi_azi.so
+system/lib/libaudioeq.so:system/lib/libaudioeq.so
+system/lib/libauth.so:system/lib/libauth.so
+system/lib/libcm.so:system/lib/libcm.so
+system/lib/libdiag.so:system/lib/libdiag.so
+system/lib/libdsi_netctrl.so:system/lib/libdsi_netctrl.so
+system/lib/libdsm.so:system/lib/libdsm.so
+system/lib/libdsprofile.so:system/lib/libdsprofile.so
+system/lib/libdss.so:system/lib/libdss.so
+system/lib/libdsutils.so:system/lib/libdsutils.so
+system/lib/libgsdi_exp.so:system/lib/libgsdi_exp.so
+system/lib/libgstk_exp.so:system/lib/libgstk_exp.so
+system/lib/libidl.so:system/lib/libidl.so
+system/lib/libmmgsdilib.so:system/lib/libmmgsdilib.so
+system/lib/libnetmgr.so:system/lib/libnetmgr.so
+system/lib/libnv.so:system/lib/libnv.so
+system/lib/liboem_rapi.so:system/lib/liboem_rapi.so
+system/lib/liboncrpc.so:system/lib/liboncrpc.so
+system/lib/libpbmlib.so:system/lib/libpbmlib.so
+system/lib/libqc-opt.so:system/lib/libqc-opt.so
+system/lib/libqdi.so:system/lib/libqdi.so
+system/lib/libqdp.so:system/lib/libqdp.so
+system/lib/libqmiservices.so:system/lib/libqmiservices.so
+system/lib/libqmi.so:system/lib/libqmi.so
+system/lib/libqueue.so:system/lib/libqueue.so
+system/lib/libril-qc-1.so:system/lib/libril-qc-1.so
+system/lib/libril-qc-qmi-1.so:system/lib/libril-qc-qmi-1.so
+system/lib/libril-qcril-hook-oem.so:system/lib/libril-qcril-hook-oem.so
+system/lib/libwms.so:system/lib/libwms.so
+system/lib/libwmsts.so:system/lib/libwmsts.so
+
+# Samsung camera HAL and its private dependencies. The pre-extracted camera
+# HAL must include the local libcamsh NEEDED-name fix.
+system/lib/hw/camera.msm7x27a.so:system/lib/hw/camera.msm7x27a.so
+system/lib/liboemcamera.so:system/lib/liboemcamera.so
+system/lib/libmmjpeg.so:system/lib/libmmjpeg.so
+system/lib/libmmipl.so:system/lib/libmmipl.so
+system/lib/libgemini.so:system/lib/libgemini.so
+system/lib/libsecnativefeature.so:system/lib/libsecnativefeature.so
+system/lib/libchromatix_imx074_default_video.so:system/lib/libchromatix_imx074_default_video.so
+system/lib/libchromatix_imx074_preview.so:system/lib/libchromatix_imx074_preview.so
+system/lib/libchromatix_ov2720_default_video.so:system/lib/libchromatix_ov2720_default_video.so
+system/lib/libchromatix_ov2720_preview.so:system/lib/libchromatix_ov2720_preview.so
+system/cameradata/datapattern_420sp.yuv:system/cameradata/datapattern_420sp.yuv
+system/cameradata/datapattern_front_420sp.yuv:system/cameradata/datapattern_front_420sp.yuv

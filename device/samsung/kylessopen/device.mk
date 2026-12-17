@@ -1,7 +1,6 @@
 DEVICE_PACKAGE_OVERLAYS += device/samsung/kylessopen/overlay
 
 $(call inherit-product, vendor/samsung/kylessopen/kylessopen-vendor.mk)
-$(call inherit-product, vendor/samsung/kylessopen/camera-vendor.mk)
 $(call inherit-product, frameworks/native/build/phone-hdpi-512-dalvik-heap.mk)
 
 PRODUCT_PACKAGES += \

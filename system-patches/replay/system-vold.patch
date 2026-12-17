@@ -1,0 +1,41 @@
+diff --git a/cryptfs.c b/cryptfs.c
+index c898666..6e4312c 100644
+--- a/cryptfs.c
++++ b/cryptfs.c
+@@ -1286,11 +1286,31 @@ static int load_crypto_mapping_table(struct crypt_mnt_ftr *crypt_ftr,
+   strlcpy(tgt->target_type, "crypt", DM_MAX_TYPE_NAME);
+ #endif
+ 
+-  snprintf(crypt_params,
+-           sizeof(buffer)-sizeof(struct dm_ioctl)-sizeof(struct dm_target_spec),
+-           "%s %s 0 %s 0 %s 0",
+-           crypt_ftr->crypto_type_name, master_key_ascii,
+-           real_blk_name, extra_params);
++#ifdef CONFIG_HW_DISK_ENCRYPTION
++  if (is_hw_disk_encryption((char*)crypt_ftr->crypto_type_name)) {
++    /* Qualcomm's req-crypt target takes the extra trailing argument. */
++    snprintf(crypt_params,
++             sizeof(buffer)-sizeof(struct dm_ioctl)-sizeof(struct dm_target_spec),
++             "%s %s 0 %s 0 %s 0",
++             crypt_ftr->crypto_type_name, master_key_ascii,
++             real_blk_name, extra_params);
++  } else
++#endif
++  {
++    /*
++     * Upstream dm-crypt (including this 3.0 kernel's version 1.10 target)
++     * expects exactly five fields: cipher key iv_offset dev start.
++     * The Qualcomm HW-FDE patch made the trailing zero unconditional, which
++     * turns the table into six arguments and makes the kernel reject it with
++     * "Not enough arguments".  extra_params appends allow_discards as two
++     * further fields only on kernels that advertise version >= 1.11.
++     */
++    snprintf(crypt_params,
++             sizeof(buffer)-sizeof(struct dm_ioctl)-sizeof(struct dm_target_spec),
++             "%s %s 0 %s 0 %s",
++             crypt_ftr->crypto_type_name, master_key_ascii,
++             real_blk_name, extra_params);
++  }
+ 
+   SLOGI("target_type = %s", tgt->target_type);
+   SLOGI("real_blk_name = %s, extra_params = %s", real_blk_name, extra_params);
