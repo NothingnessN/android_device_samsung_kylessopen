@@ -783,3 +783,194 @@ build.
 | USB charging | USB power online and battery status Charging at 100% → current charging detected | **GEÇİCİ DOĞRULANDI** | `usb-service-postinstall-1380.txt` | User observation needed for notification/rate |
 | Intermittent launcher stutter | user reports occasional stutter; current uncontrolled p90 97 ms vs prior controlled p90 95 ms | **TEST EDİLMEDİ** for improvement/attribution | `usb-service-postinstall-1380.txt`; 1380 MHz baseline above | No tuning changed |
 | USB debugging UI flow (a–c) | no steps run → awaiting explicit approval | **TEST EDİLMEDİ** | User-directed approval gate | If approved, prepare ADB key recovery before step (b) |
+
+## 2026-12-18: Settings/EGL crash, mobile data and Bluetooth analysis
+
+Read-only investigation on the installed 2026-12-13 userdebug build and
+`3.0.101-KarmaKernel-gab38cdf-dirty`. No ROM or kernel was built, no partition
+was written, no ZIP was installed, no reboot or UI setting was changed by this
+session, and no fix was applied. Evidence was captured under
+`~/ky-evidence/session-20261218/`; raw logs, addresses, subscriber identifiers
+and device addresses are not committed. Protected kernel hashes were
+rechecked in `/srv/android/cm13/kernel/samsung/kylessopen` and are unchanged:
+`melfas_ts.c af0cf045...`, `acpuclock-7201.c 050dc76c...` and
+`arch/arm/mach-msm/Kconfig b5b5b2f5...`. The installed `/system/lib/libgui.so`
+SHA-256 `c58686ea...` equals the `/srv/android/cm13/out/.../libgui.so` build
+output.
+
+### 1. Settings/application crash on repeated selection
+
+**Crash signature.** All retained RenderThread tombstones (Trebuchet,
+Messaging, Settings) show the same fault: SIGSEGV at `pc eaffffbe`, frame
+`eglsubAndroid.so + 0x2ff3`, `libEGL_adreno200.so eglFreeSurface+116`,
+`eglDestroySurface`. The other two tombstones in the `/data/tombstones` set
+were diagnostic SIGPIPE crashes from shell pipelines, not app crashes.
+
+**Root cause chain (source plus disassembly plus logcat evidence).**
+`eglsubAndroid.so`'s surface-destroy callback loads the current
+`ANativeWindowBuffer*` from its surface state at `+0xa0`, cancels it through
+the window and calls its `common.decRef` function pointer at `+0x1c`. That
+slot is filled only by the deprecated window `dequeueBuffer_DEPRECATED` hook.
+In `frameworks/native/libs/gui/Surface.cpp`,
+`Surface::hook_dequeueBuffer_DEPRECATED` calls `Surface::dequeueBuffer(&buf,
+&fenceFd)` but then copies the local `buf` into `*buffer` and returns
+`result` even when `dequeueBuffer` failed. `Surface::dequeueBuffer` returns
+early on error without setting `*buffer` or `*fenceFd`; the local `buf` is
+therefore uninitialized stack data, and the hook writes it directly into the
+EGL subdriver's `+0xa0` current-buffer slot.
+
+The triggering sequence in the Settings logcat at 23:54:17-18 was:
+`BufferQueueProducer` reports `min undequeued buffer count (1) exceeded` and
+`allocateBuffers: slot 0 without buffer is not FREE`; a stale
+`getSlotFromBufferLocked: unknown buffer` follows; the deprecated dequeue
+path fails (`Adreno200-EGLSUB: <DequeueBuffer:420>: dequeue native buffer
+fail: Function not implemented`); `swapBuffers` gets `EGL_BAD_ALLOC`; libhwui
+destroys the EGL surface; eglsub destroy treats the uninitialized buffer as
+valid, calls `cancelBuffer` (producing the unknown-buffer log) and then
+dereferences `[garbage + 0x1c]`. The garbage value happened to be a pointer
+into `libEGL_adreno200.so`; the value at its `+0x1c` offset was `0xeaffffbf`,
+so the call target became `0xeaffffbe`, the observed fault PC.
+
+Disassembly of the installed `libgui.so` (pulled copy matches the `/srv` build
+output) confirms the defect in shipped code: after the ENOSYS/ENOTTY or
+successful fence-wait path it loads the uninitialized stack slot
+(`ldr r0, [sp, #12]`) and stores it to `*buffer` without checking the
+`dequeueBuffer` result. The uncommitted `/srv` `Surface.cpp` modification
+(`frameworks-patches/0002`, Continue on unsupported legacy fence wait) is
+what this installed library contains, but the uninitialized write exists in
+the upstream hook as well, so the error-path guard is required regardless of
+0002.
+
+**Prepared fix (not applied, not compiled).**
+`device/samsung/kylessopen/patches/frameworks-native-surface-deprecated-dequeue-error-guard.patch`
+is incremental on top of `frameworks-patches/0002` (the current `/srv` source
+state). It initializes `buf = NULL`, returns immediately when `dequeueBuffer`
+fails or yields `NULL` (closing any returned fence fd and never touching
+`*buffer`), and publishes `*buffer` only after a successful fence wait,
+returning `OK`. The patch passed `patch --dry-run` and a test application on a
+temporary copy; no Android build or device test was done. `libgui` must only
+be rebuilt and packaged after user approval.
+
+**Possible relation to the USB work.** The same Settings
+pause/recreate/surface-teardown path is exercised by Bluetooth settings
+subpages, DataUsage/SubSettings and any Settings screen transition that
+destroys an EGL surface under buffer starvation. USB mode selection also
+tears down and recreates Settings surfaces, so the USB-mode crash may share
+this root cause. This is only a possible relation; the USB work, its ZIPs and
+patches were not touched or re-tested here.
+
+### 2. Mobile data: EDGE is up, but only through the legacy WAP proxy APN
+
+**Runtime state.** Mobile data is enabled and the default network is
+`MOBILE[EDGE]`, state `CONNECTED/CONNECTED`, extra `vflive`, interface
+`rmnet0` with an IPv4 address, gateway and DNS servers. `everValidated` and
+`lastValidated` are both false. Network validation repeatedly requests
+`http://connectivitycheck.gstatic.com/generate_204` through the HTTP proxy
+from the active APN and gets `SocketException: recvfrom failed: ECONNRESET`,
+so `ConnectivityService` logs `validation failed` each time. No global HTTP
+proxy is set in settings; the proxy comes from the APN.
+
+**APN selection sequence.** In `logcat -b radio`, the primary APN
+`Vodafone TR` (`internet`, carrier numeric 286-02, protocol `IPV4V6`, RIL
+request auth type 0) is tried first at 23:53:47 and again after a 5.5 s retry:
+both `SETUP_DATA_CALL` responses return `status=65535` / `ERROR_UNSPECIFIED`
+with no interface or addresses, and QMI shows a failure response without a
+route lookup. `DcTracker` then tries the next APN, `Vodafone Live`
+(`vflive`, protocol `IP`, auth type 3, configured HTTP proxy). That request
+returns `status=0`, `cid=0 active=2 type=IP ifname=rmnet0` with addresses,
+gateway and DNS, and `onDataSetupComplete: success apn=vflive`. Preferred APN
+is null. `/data/misc/apns-conf.xml` does not exist; the installed
+`/system/etc/apns-conf.xml` (version 8) contains the same four 286-02 rows
+seen in `telephony.db`.
+
+**Direct connectivity test.** On the live `vflive` connection, `ping 8.8.8.8`
+succeeded 2/2 (about 466-583 ms), DNS resolved `connectivitycheck.gstatic.com`
+to an address, and a direct HTTP GET of `/generate_204` to that host on port
+80 returned `HTTP/1.0 204 No Content`. The same request sent through the APN
+proxy returned nothing, matching the `ECONNRESET` validation failures. Thus
+the radio data path and direct Internet access work on the fallback APN; the
+only reason Android reports no connectivity is that its validation traffic is
+forced through the WAP proxy, after the primary `internet` APN failed RIL
+setup. Comparing the two APN requests, the failing primary request differs in
+protocol (`IPV4V6` versus `IP`) and auth type (0 versus 3); both arguments are
+used as the working values in the prepared APN change.
+
+**Prepared fix (not applied, not flashed).**
+`device/samsung/kylessopen/patches/vendor-cm-apns-vodafone-tr-data.patch`
+changes the 286-02 entries in `vendor/cm/prebuilt/common/etc/apns-conf.xml`:
+`Vodafone TR` gets `protocol="IP" roaming_protocol="IP" authtype="3"`, and the
+`Vodafone Live` fallback has its proxy/port cleared so it also uses direct
+Internet if ever selected. XML version stays 8 to match the framework
+resource version. TWRP packages were prepared under
+`/tmp/opencode/kylessopen-apn-data-artifacts/`:
+`kylessopen-apn-data-install.zip` and `kylessopen-apn-data-rollback.zip`
+(both contain the 615108-byte updater binary used by the earlier packages,
+first command `ui_print("NothingnessN");`, device assert, ZIP integrity
+passed, payload and package hashes in `SHA256SUMS`). The install package
+mounts `/system` and `/data`, replaces
+`/system/etc/apns-conf.xml` with root:root 0644 `system_file`, and deletes
+`telephony.db` plus its journal/WAL/SHM files so TelephonyProvider rebuilds
+the APN database from the patched file on reboot; any user-edited APNs in
+that database are lost. The rollback package restores the original APN file
+and deletes the database files again for a rebuild. Neither package was
+installed and no APN was edited on the running device.
+
+### 3. Bluetooth: discovery completes without results; controller configuration missing
+
+**Runtime state.** Bluetooth is enabled and ON (state 12), with no bonded
+devices. During the live capture the Bluetooth settings screen was foreground
+and two discovery cycles ran (about 12.7 s each, `DISCOVERY_STARTED` then
+`DISCOVERY_FINISHED`) with no inquiry-result/device-found entries and no
+pairing attempt, so pairing was never reached in this capture. The native
+stack logged `bt_btif: bte_scan_filt_param_cfg_evt, 1` at scan start/stop;
+this is a failed BLE scan-filter configuration event and is not by itself
+proof of the classic inquiry failure. Earlier validation already observed
+BCSP/HCI startup, a manually advanced ON state and `inquiry complete
+status=0` with zero inquiry results, plus a visible PC that saw neither the
+phone nor appear in its scan.
+
+System state: `rfkill0` type `bluetooth` state `1`, `/dev/ttyHS0` owned by
+bluetooth, `/proc/bluetooth/sleep/proto` shows proto 1, serial-hs clock is 1,
+and dmesg repeatedly reports active wake locks `bluesleep` and
+`msm_serial_hs_dma` while Bluetooth is on. `init.svc.btmac` is `stopped`
+(oneshot service finished) and `/data/misc/bluedroid/bdaddr`, the path in
+`ro.bt.bdaddr_path`, is 0 bytes. `bt_config.conf` stores the CSR default
+address under `[Adapter] Address` rather than a modem-NV address, while the
+adapter reports a different address; actual addresses are withheld. No
+`/data/misc/bluetooth/logs` snoop file exists and `persist.bluetooth.btsnooplogmode`
+is unset. The installed `libbt-vendor.so` matches the `/srv` build output
+(contains `BCSP link established` / `CSR UART initialization failed`), so the
+source-built bridge is what is running.
+
+**Source findings.** `device/samsung/kylessopen/libbt-vendor/bt_hardware.c`
+opens `ttyHS0` raw at 115200 baud with odd parity and no flow control, then
+runs only BCSP link establishment. It has no CSR BCCMD PS-store load
+(`bccmd psload -r` in the reference init script), no switch to 3 Mbaud with
+flow control, and no UART host-wake/sleep setup. `bt_vendor_qcom.c` returns
+`BT_VND_OP_FW_CFG` success whenever the bridge thread is running, returns
+`BT_VND_OP_LPM_SET_MODE` success unconditionally, and stores
+`bt_vendor_local_bdaddr` without ever applying it to the controller.
+`btmac/btmac.c` reads the Bluetooth MAC from modem NV via oncrpc and writes
+the bdaddr file, but the live file is empty, so the controller is left with
+its default/unprovisioned address. These are the same source gaps recorded in
+the earlier Bluetooth section and remain **SADECE KAYNAKTA**; no Bluetooth
+source or runtime setting was changed in this session.
+
+**What is needed next.** The missing CSR PS configuration (RF patches, 19.2
+MHz analog clock, UART host-wake and sleep settings) and controller address
+provisioning are the leading candidates for zero inquiry results and the
+persistent `bluesleep` wake lock, but implementing them requires a vendor
+bridge change with bounded BCCMD responses, RAM-only PS load and verified
+HCI address write, followed by a build and a physical discovery/pairing test.
+That implementation, build and TWRP package require user approval before
+starting.
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| Settings/Trebuchet EGL crash | repeated-selection render-thread crash with uninitialized buffer pointer → error-path guard patch prepared, not applied/compiled | **SADECE KAYNAKTA** | `device/samsung/kylessopen/patches/frameworks-native-surface-deprecated-dequeue-error-guard.patch`; `~/ky-evidence/session-20261218/{eglsub-full.dis,egldrv-freeSurface-arm.txt,tombstone_07.txt,tombstones-summary.txt,libgui-device.so,logcat-all-boot.txt}` | Revert patch and rebuild `libgui`; nothing installed |
+| USB-mode crash relationship | possible shared Settings surface-teardown/buffer-starvation path → noted, not investigated | **TEST EDİLMEDİ** | Same EGL evidence; USB work untouched | Not applicable |
+| Mobile-data root cause | primary APN fails (`IPV4V6`, auth 0), fallback WAP-proxy APN connects but validation resets → direct HTTP 204 works and fix values identified | **GEÇİCİ DOĞRULANDI** | `logcat-radio-boot.txt`, `logcat-all-boot.txt`, `connectivity.txt`, `net-ip.txt`, `carriers-db.txt`, live ping/DNS/direct-HTTP tests | No device change made |
+| Mobile-data APN fix | broken 286-02 APN/proxy entries → source patch and install/rollback ZIPs prepared, not applied | **SADECE KAYNAKTA** | `device/samsung/kylessopen/patches/vendor-cm-apns-vodafone-tr-data.patch`; `/tmp/opencode/kylessopen-apn-data-artifacts/` | Rollback ZIP restores original APN file and rebuilds APN DB |
+| Mobile-data runtime verification | not installed → no post-fix validation test | **TEST EDİLMEDİ** | None; live tests were read-only | Nothing installed |
+| Bluetooth discovery | ON with zero inquiry results, repeated discovery start/finish, no pairing reached → missing PS/baud/BD_ADDR configuration identified in source | **SADECE KAYNAKTA** for PS/baud/BD_ADDR gaps; **GEÇİCİ DOĞRULANDI** for zero-result symptom | `dumpsys-bt.txt`, `logcat-live-0018.txt`, `dmesg-boot.txt`, `bt-files.txt`, `props-bt.txt`, `dumpsys-bt.txt`; `libbt-vendor/{bt_hardware.c,bt_vendor_qcom.c}`, `btmac/btmac.c` | No BT change made; BT remains as installed |
+| Bluetooth pairing | no device ever found/pair attempt → pairing untested | **TEST EDİLMEDİ** | Live discovery capture | Not applicable |

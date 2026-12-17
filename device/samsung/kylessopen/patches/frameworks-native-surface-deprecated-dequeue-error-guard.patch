@@ -1,0 +1,38 @@
+--- a/libs/gui/Surface.cpp
++++ b/libs/gui/Surface.cpp
+@@ -141,9 +141,25 @@
+ int Surface::hook_dequeueBuffer_DEPRECATED(ANativeWindow* window,
+         ANativeWindowBuffer** buffer) {
+     Surface* c = getSelf(window);
+-    ANativeWindowBuffer* buf;
++    ANativeWindowBuffer* buf = NULL;
+     int fenceFd = -1;
+     int result = c->dequeueBuffer(&buf, &fenceFd);
++    if (result != OK || buf == NULL) {
++        /*
++         * Surface::dequeueBuffer() leaves *buffer untouched on failure.
++         * The old code still copied the uninitialized local into the
++         * caller's slot (the deprecated callback receives the EGL
++         * subdriver's current-buffer pointer directly), so Adreno 200's
++         * eglsubAndroid.so later cancelled and decRef'd stack garbage.
++         * Never publish a buffer unless dequeueBuffer succeeded.
++         */
++        ALOGE("dequeueBuffer_DEPRECATED: dequeueBuffer failed: %d buf=%p",
++                result, buf);
++        if (fenceFd >= 0) {
++            close(fenceFd);
++        }
++        return result != OK ? result : FAILED_TRANSACTION;
++    }
+     sp<Fence> fence(new Fence(fenceFd));
+     int waitResult = fence->waitForever("dequeueBuffer_DEPRECATED");
+     if (waitResult == -ENOSYS || waitResult == -ENOTTY) {
+@@ -165,7 +181,7 @@
+         return waitResult;
+     }
+     *buffer = buf;
+-    return result;
++    return OK;
+ }
+ 
+ int Surface::hook_cancelBuffer_DEPRECATED(ANativeWindow* window,
