@@ -974,3 +974,159 @@ starting.
 | Mobile-data runtime verification | not installed → no post-fix validation test | **TEST EDİLMEDİ** | None; live tests were read-only | Nothing installed |
 | Bluetooth discovery | ON with zero inquiry results, repeated discovery start/finish, no pairing reached → missing PS/baud/BD_ADDR configuration identified in source | **SADECE KAYNAKTA** for PS/baud/BD_ADDR gaps; **GEÇİCİ DOĞRULANDI** for zero-result symptom | `dumpsys-bt.txt`, `logcat-live-0018.txt`, `dmesg-boot.txt`, `bt-files.txt`, `props-bt.txt`, `dumpsys-bt.txt`; `libbt-vendor/{bt_hardware.c,bt_vendor_qcom.c}`, `btmac/btmac.c` | No BT change made; BT remains as installed |
 | Bluetooth pairing | no device ever found/pair attempt → pairing untested | **TEST EDİLMEDİ** | Live discovery capture | Not applicable |
+
+## 2026-12-18 follow-up: EGL guard audit and Bluetooth CM11 reference diff
+
+No build, flash, reboot, `/system` write, NV/PS write or runtime setting
+change was made in this follow-up; device checks were read-only. The protected
+kernel hashes are unchanged (`melfas_ts.c af0cf045...`, `acpuclock-7201.c
+050dc76c...`, `arch/arm/mach-msm/Kconfig b5b5b2f5...`). Local `Surface.cpp`
+and `HWComposer.cpp` edits under `/srv/android/cm13` were not modified or
+committed.
+
+### 1. EGL guard patch: error-path audit, trigger and expected effect
+
+**(a) Error-path audit (`SADECE KAYNAKTA`; not compiled or run on device).**
+The patched `Surface::hook_dequeueBuffer_DEPRECATED` in
+`device/samsung/kylessopen/patches/frameworks-native-surface-deprecated-dequeue-error-guard.patch`
+initializes `buf = NULL` and checks `result != OK || buf == NULL` immediately
+after `Surface::dequeueBuffer`. `Surface::dequeueBuffer` returns `result` on
+`IGraphicBufferProducer::dequeueBuffer` failure without writing `*buffer`, and
+returns on invalid slot or failed `requestBuffer` (the latter already calls
+`cancelBuffer(buf, fence)`); it writes `*buffer` only after a successful
+dequeue and fence dup. Therefore the guard does not need a second
+`cancelBuffer` on that early error: no slot is held in the returned-error cases
+and no out pointer is published. The guard closes `fenceFd` when non-negative
+and returns `result` (or `FAILED_TRANSACTION` if `buf` is NULL). The separate
+`waitResult != OK` branch runs only after a valid dequeue, calls
+`cancelBuffer(buf, -1)`, does not publish `*buffer`, and returns `waitResult`.
+The `ENOSYS`/`ENOTTY` fence fallback also runs only after a valid dequeue and
+publishes a valid buffer with `return OK`. The non-deprecated
+`hook_dequeueBuffer` calls `c->dequeueBuffer(buffer, fenceFd)` directly and
+writes only through `Surface::dequeueBuffer`'s success path, so the deprecated
+hook was the only path that published an uninitialized pointer.
+
+In eglsub disassembly, `DequeueBuffer` passes `surface+0xa0` as the out
+pointer to the deprecated hook; on a non-zero return it logs
+`dequeue native buffer fail: <strerror>` and returns 0, leaving the slot as
+it was. `DestroySurface` at `0x2fa6` loads `surface+0xa0` and skips all buffer
+cancel/`decRef` work when it is NULL. With the guard, a failed dequeue leaves
+the slot NULL instead of writing stack garbage, so the `pc=eaffffbe` crash in
+`decRef` at buffer offset `+0x1c` is removed. This is a **source and
+disassembly** conclusion; runtime safety remains **TEST EDİLMEDİ**.
+
+**(b) Immediate trigger and remaining starvation.** `Layer::onFirstRef` sets the
+default max buffer count to 3 (triple buffering is not disabled for this
+target). `BufferQueueCore::getMaxBufferCountLocked(async=false)` therefore
+returns 3 and `getMinUndequeuedBufferCountLocked` returns 1. Once a buffer has
+been queued, `BufferQueueProducer::waitForFreeSlotThenRelock` computes
+`newUndequeuedCount = maxBufferCount - (dequeuedCount + 1)`. The fatal log
+`min undequeued buffer count (1) exceeded (dequeued=2 undequeued=0)` means two
+of the three slots were already in `DEQUEUED` state and the requested dequeue
+would have left zero undequeued; the producer returns `INVALID_OPERATION`
+(`-ENOSYS`, which eglsub prints as `Function not implemented`). The immediate
+trigger is **DOĞRULANDI** by `BufferQueueProducer.cpp` and the
+`23:54:18.661` log sequence. Why two slots were already `DEQUEUED` is not yet
+proven: earlier entries `allocateBuffers: slot 0 without buffer is not FREE`
+(`23:54:16.822`) and `getSlotFromBufferLocked: unknown buffer` (`23:54:17.365`,
+`23:54:18.663`) show slot bookkeeping was already inconsistent before the
+fatal dequeue, likely from an earlier failed dequeue/resize/teardown path not
+yet isolated; that upstream cause is **TEST EDİLMEDİ**.
+
+The guard prevents the SIGSEGV only. It does not free the two leaked
+`DEQUEUED` slots or make the third dequeue succeed. If the same sequence
+recurs, the patched logcat will still show an `ALOGE` from the guard,
+`eglsub`'s `dequeue native buffer fail: Function not implemented`, and the
+caller's `EGL_BAD_ALLOC`/swap failure; the app may drop frames, stall or show a
+blank surface, but RenderThread should survive. Persistent occurrence of the
+error after the fix is therefore a separate starvation finding, not a failure
+of the pointer guard. The exact user-visible frame-loss/stutter impact is
+**TEST EDİLMEDİ** until the rebuilt `libgui.so` is run.
+
+**(c) Planned Docker-only validation (commands given to the user, not run by the
+agent).** Back up the installed-matching
+`/srv/android/cm13/out/target/product/kylessopen/system/lib/libgui.so`
+(SHA-256 `c58686ea...`) under `/tmp/opencode/egl-fix/backup/`, then run the
+existing `cm13build:14.04` container with
+`/tmp/opencode/egl-fix/Surface.cpp.new` bind-mounted read-only over
+`frameworks/native/libs/gui/Surface.cpp` and build only
+`mmm frameworks/native/libs/gui -j2`. `Surface.cpp.new` equals the current
+`/srv` file plus the new guard patch (diff verified) and is newer than the
+existing `Surface.o`; the bind mount prevents any write to the `/srv` source
+tree. After the build, only the resulting `libgui.so` is to be packaged into a
+single-file TWRP install ZIP plus a rollback ZIP carrying the backed-up
+original; neither ZIP exists yet and nothing was installed. The `/srv`
+uncommitted `Surface.cpp`/`HWComposer.cpp` state remains untouched.
+
+### 2. Bluetooth: CM11 reference versus current CM13
+
+**Reference scope.** The working reference examined is the CM11 device tree
+`KylessPAC/android_device_samsung_kylessopen` at commit
+`666fc991859d2e119d021d88fd8454b8f4e82fcd` (files under
+`/tmp/opencode/bt-ref/`, cross-checked against the earlier
+`~/ky-evidence/session-20261217/kk-*` copies). No stock GT-S7560 ROM dump,
+stock ramdisk, or stock vendor image was found locally, so any stock-only
+behaviour remains **TEST EDİLMEDİ**; the diff below is CM11-reference-based.
+
+| Area | CM11 reference (commit `666fc991`) | Current CM13 | Label | Evidence |
+| --- | --- | --- | --- | --- |
+| Boot address/init | `init.qcom.rc` runs `system/bin/btnvtool -O` on boot, sets `ro.bt.bdaddr_path=/efs/bluetooth/bt_addr`, imports `init.qcom.bt.rc`, and starts `bt_init` running `/system/etc/init.bt.sh`; `hci0_up/down` follow `bluetoothd` state | No `btnvtool`, `init.bt.sh`, `init.qcom.bt.rc` or `hci0` services; `init.kylessopen.rc` has only permissions and a `btmac` oneshot under `class main`; `system.prop` sets `ro.bt.bdaddr_path=/data/misc/bluedroid/bdaddr` | **DOĞRULANDI** | `bt-ref/{ramdisk_init.qcom.rc,ramdisk_init.qcom.bt.rc,prebuilt_system_etc_init.bt.sh}`; `device/samsung/kylessopen/ramdisk/init.kylessopen.rc`, `system.prop` |
+| Controller power and PS load | `init.bt.sh` writes `1` to `rfkill0/state`, runs `bccmd -t bcsp -d /dev/ttyHS0 -b 115200 psload -r /etc/PSConfig_7820_rev26.psr`, aborts on failure, then `hciattach -p /dev/ttyHS0 bcsp 3000000 flow` | `libbt-vendor/bt_hardware.c` powers via rfkill, opens `ttyHS0` at `B115200`, 8-bit odd parity, `CRTSCTS` cleared, raw BCSP only; no PS load, warm reset, 3 Mbaud switch or flow control; `bt_vendor_qcom.c` reports `FW_CFG` success from `bt_hardware_ready()` alone | **DOĞRULANDI** (source); runtime fix **TEST EDİLMEDİ** | `libbt-vendor/{bt_hardware.c,bt_vendor_qcom.c}`; `bt-ref/prebuilt_system_etc_init.bt.sh`; live `bt-files.txt`, `dmesg-boot.txt` |
+| PS configuration content | `PSConfig_7820_rev26.psr`, 13,364 bytes ASCII, SHA-256 `783b4bac...`; 77 active assignments including `PSKEY_ANA_FREQ=4b00` (19.2 MHz), `PSKEY_UART_BITRATE=002D C6C0` (3,000,000), `PSKEY_UART_FLOW_CONTROL=082e`, `PSKEY_DEEP_SLEEP_STATE=0003`, `DEEP_SLEEP_USE_EXTERNAL_CLOCK=1`, `CLOCK_REQUEST_ENABLE=2`, `UART_HOST_WAKE_SIGNAL=0041`, `UART_HOST_WAKE=0001 0258 0096 0046`, `ENABLE_CLOCK_SWITCHING=1`, `LC_MAX_TX_POWER=0008`, RF calibration and patch keys | No `/system/etc/PSConfig*` in the tree or on the device; device has no `/persist` or `/efs/bluetooth` | **DOĞRULANDI** | `bt-ref/PSConfig_7820_rev26.psr`; `sha256sum`; `bt-files.txt`; live device check |
+| `btnvtool -O` behaviour | Not a modem-NV writer: disassembly reads/writes `/persist/.bt_nv.bin` records (id 1 = 6-byte board address, id 2 = reference clock, id 3 = clock sharing), mode/ownership set for bluetooth; if the file is absent, `-O` seeds `lrand48` from `clock_gettime` and generates an address | Tool is absent; CM13 does not use `/persist/.bt_nv.bin` or `/efs/bluetooth/bt_addr`; `btmac` is the address path instead | **DOĞRULANDI** (static disassembly) | `bt-ref/btnvtool` (`readelf`, `.rodata`, Thumb disassembly); live device check |
+| `bccmd` portability | CM11 `bccmd` (72,324 bytes, SHA-256 `63920c35...`) is dynamically linked and needs `libbluetooth.so` and `libbluetoothd.so`, plus libc/libstdc++/libm/liblog/libcutils | Those BlueZ libraries are not in the CM13 `/srv` vendor tree or `out/`; `PORTING_NOTES.md` lists the legacy BlueZ blobs as deferred (TEXTREL/ABI mismatch); no `bccmd` in build output | **DOĞRULANDI** | `bt-ref/bccmd` (`readelf -d`); `find vendor/samsung/kylessopen out/target/product/kylessopen`; `PORTING_NOTES.md:99-101` |
+| BD address source | `ro.bt.bdaddr_path=/efs/bluetooth/bt_addr`; `btnvtool -O` writes only the separate `/persist/.bt_nv.bin`, so the reference does not prove how `/efs/bluetooth/bt_addr` is provisioned | `btmac` reads modem NV item `NV_BT_MAC_ADDRESS_I` via oncrpc and writes `/data/misc/bluedroid/bdaddr`; live file is 0 bytes root:root, service is `stopped`, `bt_config.conf` holds the CSR default address while the adapter reports a different address; `bt_vendor_local_bdaddr` is stored but never applied | **DOĞRULANDI** (file/source state); why `btmac` failed **TEST EDİLMEDİ** | `btmac/btmac.c`; `bt-files.txt`; `dumpsys-bt.txt`; `system/bt/btif/src/btif_core.c`; `bt_vendor_qcom.c` |
+
+**Additional reference observations.** `btnvtool -O`'s random branch reads three
+bytes from stack slots that are only written by the `-b` option in the
+analysed path; plain `-O` therefore appears to combine three `lrand48` bytes
+with three uninitialised stack bytes. It is not a trustworthy factory-MAC
+source and should not be ported. `PSConfig_7820_rev26.psr` itself requests a
+3,000,000-baud UART with flow control (`01ea`, `01bf`), so loading the PSR and
+then continuing at 115200 cannot work: any PS load must be followed by the
+reference's reset/re-attach sequence and host-side switch to `B3000000` with
+`CRTSCTS`. `B3000000` is defined in the CM13 bionic headers. `bccmd` also
+contains a separate `bdaddr` command referencing `/efs/bluetooth/bt_addr`;
+that is not used by `psload` and is out of scope.
+
+### 3. Proposed Bluetooth work (awaiting approval; no code written)
+
+The least invasive path that avoids the absent BlueZ libraries is to add a
+bounded CSR BCCMD PS loader inside the existing `libbt-vendor` BCSP code
+rather than packaging `bccmd`:
+
+1. **PS load path:** after rfkill power-on and before the Bluedroid HCI bridge
+   is exposed, establish BCSP at 115200, request RAM PS load from
+   `/system/etc/PSConfig_7820_rev26.psr` with bounded per-command timeouts and
+   response/status checks, issue the warm reset, then switch `ttyHS0` to
+   `B3000000` with `CRTSCTS` and re-establish BCSP before returning the HCI
+   socket. Only controller RAM is to be written; no PSROM/NV/flash command,
+   no hardcoded BD address, and no persistent PS write. On timeout or bad
+   response, log the exact stage and fail the bring-up rather than claiming
+   `FW_CFG` success. The PSR is bundled as a plain `/system/etc` data file
+   (SHA-256 `783b4bac...` verified against the CM11 reference).
+2. **BD_ADDR path:** first diagnose the empty `btmac` file by adding minimal
+   logging around the oncrpc NV read/validation (or a read-only diagnostic
+   run) and keep the existing NV-derived path if it succeeds. If NV is invalid
+   or unavailable, do not hardcode or flash an address; ask for a separate
+   decision on a temporary controller-only/RAM address. The stored
+   `bt_vendor_local_bdaddr` must not be blindly assumed to be factory data.
+3. **Packaging and test:** changes stay in `/system/lib/libbt-vendor.so`,
+   `/system/etc/PSConfig_7820_rev26.psr` and (if needed) `/system/bin/btmac`;
+   no boot image or init.rc edit, so no ramdisk risk. The install ZIP is
+   paired with a rollback ZIP restoring the current `libbt-vendor.so`
+   (SHA-256 `e966c250...`) and removing the added PSR/any changed binary.
+   Physical validation requires enabling Bluetooth, checking `dmesg`/`logcat`
+   for BCCMD status and `BCSP link established`, then discovery and pairing
+   with a real peer, and observing `bluesleep`/`msm_serial_hs_dma` wake locks
+   and CPU with Bluetooth on/off. A successful source build alone is not a
+   fix; PS/RF and sleep outcome remains **TEST EDİLMEDİ** until then.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| EGL guard error path publishes uninitialized buffer pointer on dequeue failure → guard publishes only successful dequeues and leaves the eglsub slot NULL | **SADECE KAYNAKTA**; device result **TEST EDİLMEDİ** | Patch + audit above; `eglsub-full.dis`, `logcat-all-boot.txt`, `tombstones-summary.txt` | Revert patch and rebuild `libgui`; no device change yet |
+| Fatal dequeue trigger: 3-buffer queue with two slots already `DEQUEUED` → third dequeue rejected with `INVALID_OPERATION`/`-ENOSYS`; guard prevents SIGSEGV but not slot starvation | **DOĞRULANDI** for immediate trigger; leaked-slot origin **TEST EDİLMEDİ** | `BufferQueueProducer.cpp:155-205`, `BufferQueueCore.cpp:142-180`, `Layer.cpp:139-146`, logcat `23:54:16.822`–`23:54:18.663` | Not applicable (read-only analysis) |
+| `libgui.so` Docker validation: original `c58686ea...` → patched `libgui.so` built from bind-mounted `Surface.cpp.new`, packaged with rollback ZIP | **TEST EDİLMEDİ** (commands prepared, not run) | `/tmp/opencode/egl-fix/{Surface.cpp.new,Surface.cpp.orig}`; build output hash to be recorded | TWRP rollback restores backed-up original `libgui.so`; `/srv` source untouched |
+| BT controller init: no PS load/115200 BCSP → minimal RAM-only BCCMD PS load + warm reset + 3 Mbaud/CRTSCTS in `libbt-vendor`, PSR as `/system/etc` data | **SADECE KAYNAKTA** (proposal, not implemented); physical result **TEST EDİLMEDİ** | CM11 reference files in `/tmp/opencode/bt-ref/`; `bt_hardware.c`, `bt_vendor_qcom.c`; `PSConfig_7820_rev26.psr` hash `783b4bac...` | TWRP rollback restores original `libbt-vendor.so` (`e966c250...`) and removes PSR; rfkill power cycle clears controller RAM; no NV/flash write |
+| BT address: empty `/data/misc/bluedroid/bdaddr` and CSR default config → diagnose `btmac` NV read, then use valid NV-derived address; fallback requires separate approval | **TEST EDİLMEDİ** (cause of empty file unknown; no address written) | `btmac/btmac.c`, `bt-files.txt`, `dumpsys-bt.txt` | Restore original `btmac`/config if changed; no NV/EFS write made |
+| `bccmd` direct reuse: CM11 binary needs absent BlueZ `libbluetooth.so`/`libbluetoothd.so` → rejected in favour of in-library bounded BCCMD PS load | **DOĞRULANDI** (missing libs) / **SADECE KAYNAKTA** (chosen alternative) | `readelf -d bt-ref/bccmd`; `find` over `/srv` vendor/out; `PORTING_NOTES.md:99-101` | Do not install BlueZ blobs; no rollback needed for rejected option |
