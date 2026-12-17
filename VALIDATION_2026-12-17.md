@@ -1341,3 +1341,68 @@ until then.
 | BD address source: `/efs/bluetooth/bt_addr` from CM11 fstab (`mmcblk0p19`) → not mounted on CM13; `/efs` path absent, file existence unknown; no address read/written | **DOĞRULANDI** (not mounted/absent path); file existence **TEST EDİLMEDİ** | `/proc/mounts`, `/proc/partitions`, live `ls` check; CM11 `ramdisk/fstab.qcom`; CM13 `fstab.kylessopen` | No change made; mount/read requires separate approval |
 | BT PSR provenance: unmodified CM11 file (13,364 bytes, `783b4bac...`) from commit `666fc991` → kept only in `/tmp/opencode/bt-fix/artifacts` and install ZIP, not committed (no explicit license) | **DOĞRULANDI** (hash/size/source); license **SADECE KAYNAKTA** | `sha256sum`, `cmp` with `kk-PSConfig.psr`, file header; `git ls-files` has no PSR | Remove artifact/install ZIP; no git history contains PSR |
 | BT vendor init: 115200-only BCSP, no PS load → bounded BCCMD PSRAM PS load + warm reset + 3 Mbaud/CRTSCTS link, fallback to 115200 defaults on any failure, RFKILL power-cycle clearing partial RAM | **SADECE KAYNAKTA**; build/runtime **TEST EDİLMEDİ** | `device/samsung/kylessopen/libbt-vendor/bt_hardware.c`; `/tmp/opencode/bt-fix/bt_hardware.c.patch`; static syntax check only | Rollback ZIP restores original `libbt-vendor.so` (`e966c250...`) and deletes PSR; rfkill power cycle clears controller RAM; no NV/flash write |
+
+## 2026-12-18: BT build packaged and preliminary libgui device check
+
+The user completed the BT Docker build successfully. The output library is
+`e2d10cdf6ba4fd0d43ca8e8eedd3039d84ac1373e33cabf8249223bd7ebb6a77`
+(22,096 bytes). Its original backup still matches `e966c250...`. No further
+build, reboot, flash or device setting change was performed by the agent.
+
+**Correction to the previous package audit:** the original CM11 PSR includes
+an active `PSKEY_BDADDR` (`0x0001`) assignment. The current loader sends every
+active assignment, so the earlier claim that the original package contains no
+hardcoded address was incorrect. Although the requested store is controller
+RAM, applying that entry would violate the user's no-hardcoded-address rule.
+Do not use the earlier `kylessopen-libbt-vendor-install.zip` (hash
+`1558a6cf...`) or regenerate it with the old temporary packaging script.
+
+The replacement `tools/package-bt-test.py` keeps the user's exact compiled
+library unchanged, checks all input hashes, and removes **only** that one
+active address assignment from a derived PSR. The original reference at
+`/tmp/opencode/bt-fix/artifacts/PSConfig_7820_rev26.psr` is unchanged:
+13,364 bytes, `783b4bac...`, from KylessPAC CM11 commit
+`666fc991859d2e119d021d88fd8454b8f4e82fcd`. The installed derivative has
+76 active assignments, hash
+`087c0851d952b0a4124b7ac437b999a128c010a805588c22be3401dff926e2ca`.
+This deliberately supersedes the earlier plan to install the reference PSR
+byte-for-byte, to preserve the explicit prohibition on hardcoded addresses.
+No address value, PSR or binary is committed. All PSR licensing limitations
+documented above still apply. No factory address source has been established.
+
+Replacement packages in `/tmp/opencode/bt-fix/artifacts/`:
+
+- `kylessopen-libbt-vendor-install-no-bdaddr.zip`, SHA-256
+  `ff9889bd72ce9f7c54e5dad5e5086b6005da8983c997606ae2ad5c7282b81c78`.
+  Contains the exact `e2d10cdf...` library and the derived PSR, installed as
+  `/system/lib/libbt-vendor.so` and `/system/etc/PSConfig_7820_rev26.psr`.
+- `kylessopen-libbt-vendor-rollback-no-bdaddr.zip`, SHA-256
+  `707397e679d9ef0f319ee64152ef2edc52e90f477d1c731fbb788e976b73fb92`.
+  Restores exact original `e966c250...` and deletes only the added PSR.
+
+Both start with `ui_print("NothingnessN");`, assert the kylessopen device,
+require a successful `/system` mount and payload extraction, and set restored
+or installed files to 0644 root:root `u:object_r:system_file:s0`. The updater
+binary matches `da4f75db...`. ZIP integrity and extracted payload equality
+passed. No `/data`, boot image, kernel, EFS or NV operation is in either script.
+The agent has not installed these packages. BT discovery/pairing remains
+**TEST EDİLMEDİ**; PS loading remains an experimental hypothesis.
+
+Read-only ADB checks at device time 01:45 (uptime about 18 minutes) found
+installed `libgui.so` hash `4a3d9216...`, matching the guard build, and installed
+BT library `e966c250...`, still the original. This distinguishes the separate
+libgui and BT ZIPs despite the package-path mix-up in the user's description.
+The retained crash buffer was empty and retained main/system logs contained
+none of the target dequeue/unknown-buffer/EGL_BAD_ALLOC messages. The only
+matched BT initialization entry was `BCSP link established` at 01:28:31.
+Combined with the user's report that the previously crashing Settings action
+survived a short test, the EGL result is **GEÇİCİ DOĞRULANDI**. There is no
+evidence that the failing dequeue path was exercised during this test, so it
+does not prove recovery under buffer starvation or sustained stability.
+No automated UI stress, force-stop, buffer clearing or setting changes ran.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| BT build pending → user's build succeeds, exact `e2d10cdf...` library packaged | **DOĞRULANDI** (build/payload); discovery **TEST EDİLMEDİ** | User build output, host SHA-256, ZIP payload equality | Replacement rollback restores original `e966c250...` and removes PSR |
+| Original PSR includes a fixed address assignment → derivative excludes only PSKEY_BDADDR, 76 active keys remain | **DOĞRULANDI** (package audit); runtime **TEST EDİLMEDİ** | `tools/package-bt-test.py`, input/derivative hashes, `SHA256SUMS-no-bdaddr` | Keep original reference locally; use rollback for the device |
+| Settings previously crashed → user reports no crash at the same point in a short test; target errors absent from retained logs | **GEÇİCİ DOĞRULANDI** | Installed libgui hash `4a3d9216...`; read-only logcat at 01:45; user report | Separate libgui rollback restores `c58686ea...` |
