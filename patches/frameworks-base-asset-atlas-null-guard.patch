@@ -1,0 +1,15 @@
+diff --git a/libs/hwui/AssetAtlas.cpp b/libs/hwui/AssetAtlas.cpp
+index 2889d2ff0b7..d6f3b19d2a8 100644
+--- a/libs/hwui/AssetAtlas.cpp
++++ b/libs/hwui/AssetAtlas.cpp
+@@ -64,6 +64,10 @@ void AssetAtlas::terminate() {
+ 
+ 
+ void AssetAtlas::updateTextureId() {
++    if (!mTexture) {
++        return;
++    }
++
+     mTexture->id = mImage ? mImage->getTexture() : 0;
+     if (mTexture->id) {
+         // Texture ID changed, force-set to defaults to sync the wrapper & GL

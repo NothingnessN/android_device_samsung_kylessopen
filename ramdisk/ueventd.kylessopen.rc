@@ -1,5 +1,22 @@
-# Input, framebuffer, /dev/android_adb and PMEM modes come from CM13 ueventd.rc.
+# Input, framebuffer and /dev/android_adb modes come from CM13 ueventd.rc.
 /dev/genlock              0666  root  root
+
+# QMUX transport and legacy QCRIL RPC clients run under the radio UID.
+/dev/smdcntl*             0660  radio  radio
+/dev/oncrpc/*             0660  radio  system
+
+# CAMERA: PMEM heaps. CM13 gives these group-only modes (graphics/audio),
+# but mediaserver is not in the graphics group on this device, so open them
+# up. liboemcamera maps /dev/pmem_adsp, and the legacy binder PMEM heap
+# (libcamsh) opens /dev/pmem.
+/dev/pmem                 0666  root  root
+/dev/pmem_adsp            0666  root  root
+/dev/pmem_audio           0666  root  root
+
+# CAMERA: the msm camera nodes must be readable by mediaserver, whose
+# supplementary groups include "camera". CM13's default is system:system.
+/dev/msm_camera/*         0660  system  camera
+/dev/msm_camera           0660  system  camera
 /dev/kgsl-3d0             0666  root  root
 /dev/kgsl-2d0             0666  root  root
 /dev/kgsl-2d1             0666  root  root

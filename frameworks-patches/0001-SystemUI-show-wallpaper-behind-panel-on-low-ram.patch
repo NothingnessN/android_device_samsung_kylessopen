@@ -1,0 +1,51 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBar.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBar.java
+index 7df83466afd..b335e650ffd 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBar.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBar.java
+@@ -621,6 +621,7 @@ public class PhoneStatusBar extends BaseStatusBar implements DemoMode,
+ 
+     private BackDropView mBackdrop;
+     private ImageView mBackdropFront, mBackdropBack;
++    private boolean mLowEndGfx;
+     private PorterDuffXfermode mSrcXferMode = new PorterDuffXfermode(PorterDuff.Mode.SRC);
+     private PorterDuffXfermode mSrcOverXferMode = new PorterDuffXfermode(PorterDuff.Mode.SRC_OVER);
+ 
+@@ -920,9 +921,9 @@ public class PhoneStatusBar extends BaseStatusBar implements DemoMode,
+         mNotificationPanel.setStatusBar(this);
+ 
+         if (!ActivityManager.isHighEndGfx()) {
++            mLowEndGfx = true;
+             mStatusBarWindow.setBackground(null);
+-            mNotificationPanel.setBackground(new FastColorDrawable(context.getColor(
+-                    R.color.notification_panel_solid_background)));
++            updatePanelBackground();
+         }
+         mLiveLockScreenController = new LiveLockScreenController(mContext, this,
+                 mNotificationPanel);
+@@ -4762,6 +4763,18 @@ public class PhoneStatusBar extends BaseStatusBar implements DemoMode,
+     /**
+      * @param state The {@link StatusBarState} to set.
+      */
++    private void updatePanelBackground() {
++        if (!mLowEndGfx || mNotificationPanel == null) {
++            return;
++        }
++        // Keep the panel transparent in every state so the wallpaper behind
++        // FLAG_SHOW_WALLPAPER stays visible on low-RAM devices. The normal
++        // ScrimController gradient still dims it, exactly like a high-end
++        // device; the opaque notification_panel_solid_background was only a
++        // low-RAM shortcut and looked like a flat block over the wallpaper.
++        mNotificationPanel.setBackground(null);
++    }
++
+     public void setBarState(int state) {
+         // If we're visible and switched to SHADE_LOCKED (the user dragged
+         // down on the lockscreen), clear notification LED, vibration,
+@@ -4772,6 +4785,7 @@ public class PhoneStatusBar extends BaseStatusBar implements DemoMode,
+             clearNotificationEffects();
+         }
+         mState = state;
++        updatePanelBackground();
+         mVisualizerView.setStatusBarState(state);
+         mGroupManager.setStatusBarState(state);
+         mStatusBarWindowManager.setStatusBarState(state);

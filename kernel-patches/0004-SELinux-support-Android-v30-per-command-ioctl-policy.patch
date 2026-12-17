@@ -1,0 +1,906 @@
+From e4b592a7573049e943bd4d9ecf52f844fa89ba8c Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 00:37:29 +0300
+Subject: [PATCH 4/6] SELinux: support Android v30 per-command ioctl policy
+
+Read and write the Marshmallow OPNUM/OPTYPE records, including the type byte in policy readback. Compute the ordinary and command decisions from one policy snapshot, including enabled conditional rules, and use them in the existing default ioctl path.
+
+Keep at most one command type per AVC tuple. On an allocation failure use the computed decision; flush both base and command decisions on policy changes. Use the 3.0 LSM audit representation to include the ioctl command in AVCs.
+
+Based on 33a29fd485eb (Jeff Vander Stoep) from android-msm-hammerhead-3.4-marshmallow-mr3.
+---
+ include/linux/lsm_audit.h           |   5 +
+ security/lsm_audit.c                |  12 +-
+ security/selinux/avc.c              | 190 ++++++++++++++++++----------
+ security/selinux/hooks.c            |  27 +++-
+ security/selinux/include/avc.h      |   3 +
+ security/selinux/include/security.h |  25 +++-
+ security/selinux/ss/avtab.c         |  79 +++++++++++-
+ security/selinux/ss/avtab.h         |  25 +++-
+ security/selinux/ss/conditional.c   |   7 +-
+ security/selinux/ss/conditional.h   |   3 +-
+ security/selinux/ss/policydb.c      |   5 +
+ security/selinux/ss/services.c      |  69 ++++++++--
+ security/selinux/ss/services.h      |   6 +
+ 13 files changed, 366 insertions(+), 90 deletions(-)
+
+diff --git a/include/linux/lsm_audit.h b/include/linux/lsm_audit.h
+index 88e78ded..3759f65c 100755
+--- a/include/linux/lsm_audit.h
++++ b/include/linux/lsm_audit.h
+@@ -37,9 +37,14 @@ struct common_audit_data {
+ #define LSM_AUDIT_DATA_KMOD	8
+ #define LSM_AUDIT_DATA_INODE	9
+ #define LSM_AUDIT_DATA_DENTRY	10
++#define LSM_AUDIT_DATA_IOCTL_OP	11
+ 	struct task_struct *tsk;
+ 	union 	{
+ 		struct path path;
++		struct {
++			struct path path;
++			u16 cmd;
++		} ioctl;
+ 		struct dentry *dentry;
+ 		struct inode *inode;
+ 		struct {
+diff --git a/security/lsm_audit.c b/security/lsm_audit.c
+index 893af8a2..bd221031 100755
+--- a/security/lsm_audit.c
++++ b/security/lsm_audit.c
+@@ -228,12 +228,18 @@ static void dump_common_audit_data(struct audit_buffer *ab,
+ 	case LSM_AUDIT_DATA_CAP:
+ 		audit_log_format(ab, " capability=%d ", a->u.cap);
+ 		break;
+-	case LSM_AUDIT_DATA_PATH: {
++	case LSM_AUDIT_DATA_PATH:
++	case LSM_AUDIT_DATA_IOCTL_OP: {
++		struct path *path = &a->u.path;
+ 		struct inode *inode;
+ 
+-		audit_log_d_path(ab, "path=", &a->u.path);
++		if (a->type == LSM_AUDIT_DATA_IOCTL_OP) {
++			audit_log_format(ab, " ioctlcmd=0x%x ", a->u.ioctl.cmd);
++			path = &a->u.ioctl.path;
++		}
++		audit_log_d_path(ab, "path=", path);
+ 
+-		inode = a->u.path.dentry->d_inode;
++		inode = path->dentry->d_inode;
+ 		if (inode)
+ 			audit_log_format(ab, " dev=%s ino=%lu",
+ 					inode->i_sb->s_id,
+diff --git a/security/selinux/avc.c b/security/selinux/avc.c
+index d515b212..082368d8 100755
+--- a/security/selinux/avc.c
++++ b/security/selinux/avc.c
+@@ -47,7 +47,9 @@ struct avc_entry {
+ 	u32			ssid;
+ 	u32			tsid;
+ 	u16			tclass;
++	bool			ioctl_checked;
+ 	struct av_decision	avd;
++	struct operation_decision *ops;
+ };
+ 
+ struct avc_node {
+@@ -216,6 +218,7 @@ int avc_get_hash_stats(char *page)
+ static void avc_node_free(struct rcu_head *rhead)
+ {
+ 	struct avc_node *node = container_of(rhead, struct avc_node, rhead);
++	kfree(node->ae.ops);
+ 	kmem_cache_free(avc_node_cachep, node);
+ 	avc_cache_stats_incr(frees);
+ }
+@@ -229,6 +232,7 @@ static void avc_node_delete(struct avc_node *node)
+ 
+ static void avc_node_kill(struct avc_node *node)
+ {
++	kfree(node->ae.ops);
+ 	kmem_cache_free(avc_node_cachep, node);
+ 	avc_cache_stats_incr(frees);
+ 	atomic_dec(&avc_cache.active_nodes);
+@@ -377,6 +381,7 @@ static int avc_latest_notif_update(int seqno, int is_insert)
+  * @tsid: target security identifier
+  * @tclass: target security class
+  * @avd: resulting av decision
++ * @ops: optional ioctl decision computed with @avd
+  *
+  * Insert an AVC entry for the SID pair
+  * (@ssid, @tsid) and class @tclass.
+@@ -384,46 +389,52 @@ static int avc_latest_notif_update(int seqno, int is_insert)
+  * normally provided by the security server in
+  * response to a security_compute_av() call.  If the
+  * sequence number @avd->seqno is not less than the latest
+- * revocation notification, then the function copies
+- * the access vectors into a cache entry, returns
+- * avc_node inserted. Otherwise, this function returns NULL.
++ * revocation notification, copy the decisions into a cache entry.
+  */
+-static struct avc_node *avc_insert(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
++static void avc_insert(u32 ssid, u32 tsid, u16 tclass,
++		       struct av_decision *avd,
++		       const struct operation_decision *ops)
+ {
+-	struct avc_node *pos, *node = NULL;
++	struct avc_node *pos, *node;
++	struct hlist_head *head;
++	struct hlist_node *next;
++	spinlock_t *lock;
+ 	int hvalue;
+ 	unsigned long flag;
+ 
+-	if (avc_latest_notif_update(avd->seqno, 1))
+-		goto out;
+-
+ 	node = avc_alloc_node();
+-	if (node) {
+-		struct hlist_head *head;
+-		struct hlist_node *next;
+-		spinlock_t *lock;
+-
+-		hvalue = avc_hash(ssid, tsid, tclass);
+-		avc_node_populate(node, ssid, tsid, tclass, avd);
++	if (!node)
++		return;
++	avc_node_populate(node, ssid, tsid, tclass, avd);
++	node->ae.ioctl_checked = ops != NULL;
++	if (ops && ops->filtered) {
++		node->ae.ops = kmemdup(ops, sizeof(*ops),
++				       GFP_ATOMIC | __GFP_NOMEMALLOC);
++		if (!node->ae.ops) {
++			avc_node_kill(node);
++			return;
++		}
++	}
+ 
+-		head = &avc_cache.slots[hvalue];
+-		lock = &avc_cache.slots_lock[hvalue];
++	hvalue = avc_hash(ssid, tsid, tclass);
++	head = &avc_cache.slots[hvalue];
++	lock = &avc_cache.slots_lock[hvalue];
+ 
+-		spin_lock_irqsave(lock, flag);
+-		hlist_for_each_entry(pos, next, head, list) {
+-			if (pos->ae.ssid == ssid &&
+-			    pos->ae.tsid == tsid &&
+-			    pos->ae.tclass == tclass) {
+-				avc_node_replace(node, pos);
+-				goto found;
+-			}
++	spin_lock_irqsave(lock, flag);
++	if (avc_latest_notif_update(avd->seqno, 1)) {
++		avc_node_kill(node);
++		goto out_unlock;
++	}
++	hlist_for_each_entry(pos, next, head, list) {
++		if (pos->ae.ssid == ssid && pos->ae.tsid == tsid &&
++		    pos->ae.tclass == tclass) {
++			avc_node_replace(node, pos);
++			goto out_unlock;
+ 		}
+-		hlist_add_head_rcu(&node->list, head);
+-found:
+-		spin_unlock_irqrestore(lock, flag);
+ 	}
+-out:
+-	return node;
++	hlist_add_head_rcu(&node->list, head);
++out_unlock:
++	spin_unlock_irqrestore(lock, flag);
+ }
+ 
+ /**
+@@ -457,6 +468,35 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
+ 			   ad->selinux_audit_data.tclass);
+ }
+ 
++static int avc_emit_audit(u32 ssid, u32 tsid, u16 tclass, u32 requested,
++			  u32 audited, u32 denied, struct common_audit_data *a,
++			  unsigned int flags)
++{
++	struct common_audit_data stack_data;
++
++	if (!audited)
++		return 0;
++	if (!a) {
++		a = &stack_data;
++		COMMON_AUDIT_DATA_INIT(a, NONE);
++	}
++
++	/* Resolving the inode name requires the non-RCU retry. */
++	if (a->type == LSM_AUDIT_DATA_INODE && (flags & IPERM_FLAG_RCU))
++		return -ECHILD;
++
++	a->selinux_audit_data.tclass = tclass;
++	a->selinux_audit_data.requested = requested;
++	a->selinux_audit_data.ssid = ssid;
++	a->selinux_audit_data.tsid = tsid;
++	a->selinux_audit_data.audited = audited;
++	a->selinux_audit_data.denied = denied;
++	a->lsm_pre_audit = avc_audit_pre_callback;
++	a->lsm_post_audit = avc_audit_post_callback;
++	common_lsm_audit(a);
++	return 0;
++}
++
+ /**
+  * avc_audit - Audit the granting or denial of permissions.
+  * @ssid: source security identifier
+@@ -482,7 +522,6 @@ int avc_audit(u32 ssid, u32 tsid,
+ 	       struct av_decision *avd, int result, struct common_audit_data *a,
+ 	       unsigned flags)
+ {
+-	struct common_audit_data stack_data;
+ 	u32 denied, audited;
+ 	denied = requested & ~avd->allowed;
+ 	if (denied) {
+@@ -511,35 +550,8 @@ int avc_audit(u32 ssid, u32 tsid,
+ 		audited = denied = requested;
+ 	else
+ 		audited = requested & avd->auditallow;
+-	if (!audited)
+-		return 0;
+-
+-	if (!a) {
+-		a = &stack_data;
+-		COMMON_AUDIT_DATA_INIT(a, NONE);
+-	}
+-
+-	/*
+-	 * When in a RCU walk do the audit on the RCU retry.  This is because
+-	 * the collection of the dname in an inode audit message is not RCU
+-	 * safe.  Note this may drop some audits when the situation changes
+-	 * during retry. However this is logically just as if the operation
+-	 * happened a little later.
+-	 */
+-	if ((a->type == LSM_AUDIT_DATA_INODE) &&
+-	    (flags & IPERM_FLAG_RCU))
+-		return -ECHILD;
+-
+-	a->selinux_audit_data.tclass = tclass;
+-	a->selinux_audit_data.requested = requested;
+-	a->selinux_audit_data.ssid = ssid;
+-	a->selinux_audit_data.tsid = tsid;
+-	a->selinux_audit_data.audited = audited;
+-	a->selinux_audit_data.denied = denied;
+-	a->lsm_pre_audit = avc_audit_pre_callback;
+-	a->lsm_post_audit = avc_audit_post_callback;
+-	common_lsm_audit(a);
+-	return 0;
++	return avc_emit_audit(ssid, tsid, tclass, requested, audited, denied,
++			      a, flags);
+ }
+ 
+ /**
+@@ -641,7 +653,8 @@ static int avc_update_node(u32 event, u32 perms, u32 ssid, u32 tsid, u16 tclass,
+ 	}
+ 
+ 	/*
+-	 * Copy and replace original node.
++	 * Copy and replace the original base decision. The next ioctl will
++	 * recompute its decision together with the base permissions.
+ 	 */
+ 
+ 	avc_node_populate(node, ssid, tsid, tclass, &orig->ae.avd);
+@@ -712,6 +725,8 @@ int avc_ss_reset(u32 seqno)
+ 	struct avc_callback_node *c;
+ 	int rc = 0, tmprc;
+ 
++	/* Reject new insertions from the old policy before flushing. */
++	avc_latest_notif_update(seqno, 0);
+ 	avc_flush();
+ 
+ 	for (c = avc_callbacks; c; c = c->next) {
+@@ -725,7 +740,54 @@ int avc_ss_reset(u32 seqno)
+ 		}
+ 	}
+ 
+-	avc_latest_notif_update(seqno, 0);
++	return rc;
++}
++
++int avc_has_operation(u32 ssid, u32 tsid, u16 tclass, u32 requested,
++		      u16 cmd, struct common_audit_data *ad)
++{
++	struct operation_decision ops = { .type = cmd >> 8 };
++	struct av_decision avd;
++	struct avc_node *node;
++	u32 audited, denied;
++	u8 number = cmd & 0xff;
++	int rc = 0;
++
++	/* Cache one ioctl type per tuple, or that no filtering applies. */
++	rcu_read_lock();
++	node = avc_lookup(ssid, tsid, tclass);
++	if (node && node->ae.ioctl_checked &&
++	    (!node->ae.ops || node->ae.ops->type == ops.type)) {
++		avd = node->ae.avd;
++		if (node->ae.ops)
++			ops = *node->ae.ops;
++		rcu_read_unlock();
++	} else {
++		rcu_read_unlock();
++		security_compute_av(ssid, tsid, tclass, &avd, &ops);
++		avc_insert(ssid, tsid, tclass, &avd, &ops);
++	}
++
++	denied = requested & ~avd.allowed;
++	if (ops.filtered && !security_operation_test(&ops.allowed, number))
++		denied |= requested;
++
++	if (denied) {
++		/* Never cache a permissive denial as an allowed ioctl. */
++		if (selinux_enforcing && !(avd.flags & AVD_FLAGS_PERMISSIVE))
++			rc = -EACCES;
++		audited = denied & avd.auditdeny;
++		if (ops.filtered &&
++		    security_operation_test(&ops.dontaudit, number))
++			audited = 0;
++	} else {
++		audited = requested & avd.auditallow;
++		if (ops.filtered &&
++		    !security_operation_test(&ops.auditallow, number))
++			audited = 0;
++	}
++
++	avc_emit_audit(ssid, tsid, tclass, requested, audited, denied, ad, 0);
+ 	return rc;
+ }
+ 
+@@ -765,9 +827,9 @@ int avc_has_perm_noaudit(u32 ssid, u32 tsid,
+ 	node = avc_lookup(ssid, tsid, tclass);
+ 	if (unlikely(!node)) {
+ 		rcu_read_unlock();
+-		security_compute_av(ssid, tsid, tclass, avd);
++		security_compute_av(ssid, tsid, tclass, avd, NULL);
+ 		rcu_read_lock();
+-		node = avc_insert(ssid, tsid, tclass, avd);
++		avc_insert(ssid, tsid, tclass, avd, NULL);
+ 	} else {
+ 		memcpy(avd, &node->ae.avd, sizeof(*avd));
+ 		avd = &node->ae.avd;
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 20219ef5..77330fe9 100755
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -2964,6 +2964,31 @@ static void selinux_file_free_security(struct file *file)
+ 	file_free_security(file);
+ }
+ 
++static int ioctl_has_perm(const struct cred *cred, struct file *file, u16 cmd)
++{
++	struct file_security_struct *fsec = file->f_security;
++	struct inode *inode = file->f_path.dentry->d_inode;
++	struct inode_security_struct *isec = inode->i_security;
++	struct common_audit_data ad;
++	u32 sid = cred_sid(cred);
++	int rc;
++
++	COMMON_AUDIT_DATA_INIT(&ad, IOCTL_OP);
++	ad.u.ioctl.path = file->f_path;
++	ad.u.ioctl.cmd = cmd;
++
++	if (sid != fsec->sid) {
++		rc = avc_has_perm(sid, fsec->sid, SECCLASS_FD, FD__USE, &ad);
++		if (rc)
++			return rc;
++	}
++	if (unlikely(IS_PRIVATE(inode)))
++		return 0;
++
++	return avc_has_operation(sid, isec->sid, isec->sclass, FILE__IOCTL,
++				 cmd, &ad);
++}
++
+ static int selinux_file_ioctl(struct file *file, unsigned int cmd,
+ 			      unsigned long arg)
+ {
+@@ -3006,7 +3031,7 @@ static int selinux_file_ioctl(struct file *file, unsigned int cmd,
+ 	 * to the file's ioctl() function.
+ 	 */
+ 	default:
+-		error = file_has_perm(cred, file, FILE__IOCTL);
++		error = ioctl_has_perm(cred, file, (u16)cmd);
+ 	}
+ 	return error;
+ }
+diff --git a/security/selinux/include/avc.h b/security/selinux/include/avc.h
+index 47fda963..7ae32483 100755
+--- a/security/selinux/include/avc.h
++++ b/security/selinux/include/avc.h
+@@ -65,6 +65,9 @@ int avc_has_perm_noaudit(u32 ssid, u32 tsid,
+ 			 unsigned flags,
+ 			 struct av_decision *avd);
+ 
++int avc_has_operation(u32 ssid, u32 tsid, u16 tclass, u32 requested,
++		      u16 cmd, struct common_audit_data *ad);
++
+ int avc_has_perm_flags(u32 ssid, u32 tsid,
+ 		       u16 tclass, u32 requested,
+ 		       struct common_audit_data *auditdata,
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index d44938a1..f005f1c6 100755
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -34,13 +34,14 @@
+ #define POLICYDB_VERSION_NEW_OBJECT_DEFAULTS	27
+ #define POLICYDB_VERSION_DEFAULT_TYPE	28
+ #define POLICYDB_VERSION_CONSTRAINT_NAMES	29
++#define POLICYDB_VERSION_IOCTL_OPERATIONS	30
+ 
+ /* Range of policy versions we understand*/
+ #define POLICYDB_VERSION_MIN   POLICYDB_VERSION_BASE
+ #ifdef CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX
+ #define POLICYDB_VERSION_MAX	CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX_VALUE
+ #else
+-#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_CONSTRAINT_NAMES
++#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_IOCTL_OPERATIONS
+ #endif
+ 
+ /* Mask for just the mount related flags */
+@@ -106,8 +107,28 @@ struct av_decision {
+ /* definitions of av_decision.flags */
+ #define AVD_FLAGS_PERMISSIVE	0x0001
+ 
++struct operation_perm {
++	u32 bits[8];
++};
++
++/* Decision for one ioctl type (bits 8 to 15 of the command). */
++struct operation_decision {
++	u8 type;
++	bool filtered;	/* An operation allow rule applies to this tuple. */
++	struct operation_perm allowed;
++	struct operation_perm auditallow;
++	struct operation_perm dontaudit;
++};
++
++static inline bool security_operation_test(const struct operation_perm *perms,
++					   u8 bit)
++{
++	return perms->bits[bit >> 5] & (1U << (bit & 31));
++}
++
+ void security_compute_av(u32 ssid, u32 tsid,
+-			 u16 tclass, struct av_decision *avd);
++			 u16 tclass, struct av_decision *avd,
++			 struct operation_decision *ops);
+ 
+ void security_compute_av_user(u32 ssid, u32 tsid,
+ 			     u16 tclass, struct av_decision *avd);
+diff --git a/security/selinux/ss/avtab.c b/security/selinux/ss/avtab.c
+index a3dd9faa..5f8caceb 100755
+--- a/security/selinux/ss/avtab.c
++++ b/security/selinux/ss/avtab.c
+@@ -42,6 +42,14 @@ avtab_insert_node(struct avtab *h, int hvalue,
+ 		return NULL;
+ 	newnode->key = *key;
+ 	newnode->datum = *datum;
++	if (key->specified & AVTAB_OP) {
++		newnode->datum.ops = kmemdup(datum->ops, sizeof(*datum->ops),
++					     GFP_KERNEL);
++		if (!newnode->datum.ops) {
++			kmem_cache_free(avtab_node_cachep, newnode);
++			return NULL;
++		}
++	}
+ 	if (prev) {
+ 		newnode->next = prev->next;
+ 		prev->next = newnode;
+@@ -70,8 +78,12 @@ static int avtab_insert(struct avtab *h, struct avtab_key *key, struct avtab_dat
+ 		if (key->source_type == cur->key.source_type &&
+ 		    key->target_type == cur->key.target_type &&
+ 		    key->target_class == cur->key.target_class &&
+-		    (specified & cur->key.specified))
++		    (specified & cur->key.specified)) {
++			/* Allow separate number bitmaps for different types. */
++			if (specified & AVTAB_OPNUM)
++				break;
+ 			return -EEXIST;
++		}
+ 		if (key->source_type < cur->key.source_type)
+ 			break;
+ 		if (key->source_type == cur->key.source_type &&
+@@ -232,6 +244,8 @@ void avtab_destroy(struct avtab *h)
+ 		while (cur) {
+ 			temp = cur;
+ 			cur = cur->next;
++			if (temp->key.specified & AVTAB_OP)
++				kfree(temp->datum.ops);
+ 			kmem_cache_free(avtab_node_cachep, temp);
+ 		}
+ 		h->htable[i] = NULL;
+@@ -320,9 +334,34 @@ static uint16_t spec_order[] = {
+ 	AVTAB_AUDITALLOW,
+ 	AVTAB_TRANSITION,
+ 	AVTAB_CHANGE,
+-	AVTAB_MEMBER
++	AVTAB_MEMBER,
++	AVTAB_OPNUM_ALLOWED,
++	AVTAB_OPNUM_AUDITALLOW,
++	AVTAB_OPNUM_DONTAUDIT,
++	AVTAB_OPTYPE_ALLOWED,
++	AVTAB_OPTYPE_AUDITALLOW,
++	AVTAB_OPTYPE_DONTAUDIT,
+ };
+ 
++static int avtab_read_operation(struct avtab_operation *ops, void *fp)
++{
++	__le32 bits[ARRAY_SIZE(ops->perms.bits)];
++	unsigned int i;
++	int rc;
++
++	/* The selector is in the key; the payload has only one type byte. */
++	rc = next_entry(&ops->type, fp, sizeof(ops->type));
++	if (rc)
++		return rc;
++	rc = next_entry(bits, fp, sizeof(bits));
++	if (rc)
++		return rc;
++
++	for (i = 0; i < ARRAY_SIZE(bits); i++)
++		ops->perms.bits[i] = le32_to_cpu(bits[i]);
++	return 0;
++}
++
+ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 		    int (*insertf)(struct avtab *a, struct avtab_key *k,
+ 				   struct avtab_datum *d, void *p),
+@@ -334,6 +373,7 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 	u32 items, items2, val, vers = pol->policyvers;
+ 	struct avtab_key key;
+ 	struct avtab_datum datum;
++	struct avtab_operation ops = { 0 };
+ 	int i, rc;
+ 	unsigned set;
+ 
+@@ -381,6 +421,10 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 		val = le32_to_cpu(buf32[items++]);
+ 		enabled = (val & AVTAB_ENABLED_OLD) ? AVTAB_ENABLED : 0;
+ 
++		if (val & AVTAB_OP) {
++			printk(KERN_ERR "SELinux: avtab: unexpected ioctl operation\n");
++			return -EINVAL;
++		}
+ 		if (!(val & (AVTAB_AV | AVTAB_TYPE))) {
+ 			printk(KERN_ERR "SELinux: avtab: null entry\n");
+ 			return -EINVAL;
+@@ -437,12 +481,23 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 		return -EINVAL;
+ 	}
+ 
+-	rc = next_entry(buf32, fp, sizeof(u32));
++	if (key.specified & AVTAB_OP) {
++		if (vers < POLICYDB_VERSION_IOCTL_OPERATIONS ||
++		    (key.specified & ~(AVTAB_OP | AVTAB_ENABLED))) {
++			printk(KERN_ERR "SELinux: avtab: unexpected ioctl operation\n");
++			return -EINVAL;
++		}
++		rc = avtab_read_operation(&ops, fp);
++		datum.ops = &ops;
++	} else {
++		rc = next_entry(buf32, fp, sizeof(u32));
++		if (!rc)
++			datum.data = le32_to_cpu(buf32[0]);
++	}
+ 	if (rc) {
+ 		printk(KERN_ERR "SELinux: avtab: truncated entry\n");
+ 		return rc;
+ 	}
+-	datum.data = le32_to_cpu(*buf32);
+ 	if ((key.specified & AVTAB_TYPE) &&
+ 	    !policydb_type_isvalid(pol, datum.data)) {
+ 		printk(KERN_ERR "SELinux: avtab: invalid type\n");
+@@ -501,6 +556,20 @@ bad:
+ 	goto out;
+ }
+ 
++static int avtab_write_operation(const struct avtab_operation *ops, void *fp)
++{
++	__le32 bits[ARRAY_SIZE(ops->perms.bits)];
++	unsigned int i;
++	int rc;
++
++	rc = put_entry(&ops->type, sizeof(ops->type), 1, fp);
++	if (rc)
++		return rc;
++	for (i = 0; i < ARRAY_SIZE(bits); i++)
++		bits[i] = cpu_to_le32(ops->perms.bits[i]);
++	return put_entry(bits, sizeof(bits[0]), ARRAY_SIZE(bits), fp);
++}
++
+ int avtab_write_item(struct policydb *p, struct avtab_node *cur, void *fp)
+ {
+ 	__le16 buf16[4];
+@@ -514,6 +583,8 @@ int avtab_write_item(struct policydb *p, struct avtab_node *cur, void *fp)
+ 	rc = put_entry(buf16, sizeof(u16), 4, fp);
+ 	if (rc)
+ 		return rc;
++	if (cur->key.specified & AVTAB_OP)
++		return avtab_write_operation(cur->datum.ops, fp);
+ 	buf32[0] = cpu_to_le32(cur->datum.data);
+ 	rc = put_entry(buf32, sizeof(u32), 1, fp);
+ 	if (rc)
+diff --git a/security/selinux/ss/avtab.h b/security/selinux/ss/avtab.h
+index 63ce2f9e..1e3174e9 100755
+--- a/security/selinux/ss/avtab.h
++++ b/security/selinux/ss/avtab.h
+@@ -23,6 +23,8 @@
+ #ifndef _SS_AVTAB_H_
+ #define _SS_AVTAB_H_
+ 
++#include "security.h"
++
+ struct avtab_key {
+ 	u16 source_type;	/* source type */
+ 	u16 target_type;	/* target type */
+@@ -35,13 +37,34 @@ struct avtab_key {
+ #define AVTAB_MEMBER		0x0020
+ #define AVTAB_CHANGE		0x0040
+ #define AVTAB_TYPE		(AVTAB_TRANSITION | AVTAB_MEMBER | AVTAB_CHANGE)
++/* Android Marshmallow v30 uses separate bits for numbers and types. */
++#define AVTAB_OPNUM_ALLOWED	0x0100
++#define AVTAB_OPNUM_AUDITALLOW	0x0200
++#define AVTAB_OPNUM_DONTAUDIT	0x0400
++#define AVTAB_OPNUM		(AVTAB_OPNUM_ALLOWED | \
++				 AVTAB_OPNUM_AUDITALLOW | AVTAB_OPNUM_DONTAUDIT)
++#define AVTAB_OPTYPE_ALLOWED	0x1000
++#define AVTAB_OPTYPE_AUDITALLOW	0x2000
++#define AVTAB_OPTYPE_DONTAUDIT	0x4000
++#define AVTAB_OPTYPE		(AVTAB_OPTYPE_ALLOWED | \
++				 AVTAB_OPTYPE_AUDITALLOW | \
++				 AVTAB_OPTYPE_DONTAUDIT)
++#define AVTAB_OP		(AVTAB_OPNUM | AVTAB_OPTYPE)
+ #define AVTAB_ENABLED_OLD   0x80000000 /* reserved for used in cond_avtab */
+ #define AVTAB_ENABLED		0x8000 /* reserved for used in cond_avtab */
+ 	u16 specified;	/* what field is specified */
+ };
+ 
++struct avtab_operation {
++	u8 type;	/* ioctl type for OPNUM; unused for OPTYPE */
++	struct operation_perm perms;
++};
++
+ struct avtab_datum {
+-	u32 data; /* access vector or type value */
++	union {
++		u32 data; /* access vector or type value */
++		struct avtab_operation *ops;
++	};
+ };
+ 
+ struct avtab_node {
+diff --git a/security/selinux/ss/conditional.c b/security/selinux/ss/conditional.c
+index a5337320..f39e3281 100755
+--- a/security/selinux/ss/conditional.c
++++ b/security/selinux/ss/conditional.c
+@@ -15,6 +15,7 @@
+ 
+ #include "security.h"
+ #include "conditional.h"
++#include "services.h"
+ 
+ /*
+  * cond_evaluate_expr evaluates a conditional expr
+@@ -620,7 +621,8 @@ int cond_write_list(struct policydb *p, struct cond_node *list, void *fp)
+ /* Determine whether additional permissions are granted by the conditional
+  * av table, and if so, add them to the result
+  */
+-void cond_compute_av(struct avtab *ctab, struct avtab_key *key, struct av_decision *avd)
++void cond_compute_av(struct avtab *ctab, struct avtab_key *key,
++		     struct av_decision *avd, struct operation_decision *ops)
+ {
+ 	struct avtab_node *node;
+ 
+@@ -643,6 +645,9 @@ void cond_compute_av(struct avtab *ctab, struct avtab_key *key, struct av_decisi
+ 		if ((u16)(AVTAB_AUDITALLOW|AVTAB_ENABLED) ==
+ 		    (node->key.specified & (AVTAB_AUDITALLOW|AVTAB_ENABLED)))
+ 			avd->auditallow |= node->datum.data;
++		if (ops && (node->key.specified & AVTAB_ENABLED) &&
++		    (node->key.specified & AVTAB_OP))
++			services_compute_operation(ops, node);
+ 	}
+ 	return;
+ }
+diff --git a/security/selinux/ss/conditional.h b/security/selinux/ss/conditional.h
+index 3f209c63..c40d361e 100755
+--- a/security/selinux/ss/conditional.h
++++ b/security/selinux/ss/conditional.h
+@@ -72,7 +72,8 @@ int cond_read_list(struct policydb *p, void *fp);
+ int cond_write_bool(void *key, void *datum, void *ptr);
+ int cond_write_list(struct policydb *p, struct cond_node *list, void *fp);
+ 
+-void cond_compute_av(struct avtab *ctab, struct avtab_key *key, struct av_decision *avd);
++void cond_compute_av(struct avtab *ctab, struct avtab_key *key,
++		     struct av_decision *avd, struct operation_decision *ops);
+ 
+ int evaluate_cond_node(struct policydb *p, struct cond_node *node);
+ 
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+index 25845551..2b969b70 100755
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -148,6 +148,11 @@ static struct policydb_compat_info policydb_compat[] = {
+ 		.sym_num	= SYM_NUM,
+ 		.ocon_num	= OCON_NUM,
+ 	},
++	{
++		.version	= POLICYDB_VERSION_IOCTL_OPERATIONS,
++		.sym_num	= SYM_NUM,
++		.ocon_num	= OCON_NUM,
++	},
+ };
+ 
+ static struct policydb_compat_info *policydb_lookup_compat(int version)
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index ecc395c9..9c263b52 100755
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -96,7 +96,8 @@ static int context_struct_to_string(struct context *context, char **scontext,
+ static void context_struct_compute_av(struct context *scontext,
+ 				      struct context *tcontext,
+ 				      u16 tclass,
+-				      struct av_decision *avd);
++				      struct av_decision *avd,
++				      struct operation_decision *ops);
+ 
+ struct selinux_mapping {
+ 	u16 value; /* policy value */
+@@ -566,7 +567,7 @@ static void type_attribute_bounds_av(struct context *scontext,
+ 		context_struct_compute_av(&lo_scontext,
+ 					  tcontext,
+ 					  tclass,
+-					  &lo_avd);
++					  &lo_avd, NULL);
+ 		if ((lo_avd.allowed & avd->allowed) == avd->allowed)
+ 			return;		/* no masked permission */
+ 		masked = ~lo_avd.allowed & avd->allowed;
+@@ -581,7 +582,7 @@ static void type_attribute_bounds_av(struct context *scontext,
+ 		context_struct_compute_av(scontext,
+ 					  &lo_tcontext,
+ 					  tclass,
+-					  &lo_avd);
++					  &lo_avd, NULL);
+ 		if ((lo_avd.allowed & avd->allowed) == avd->allowed)
+ 			return;		/* no masked permission */
+ 		masked = ~lo_avd.allowed & avd->allowed;
+@@ -597,7 +598,7 @@ static void type_attribute_bounds_av(struct context *scontext,
+ 		context_struct_compute_av(&lo_scontext,
+ 					  &lo_tcontext,
+ 					  tclass,
+-					  &lo_avd);
++					  &lo_avd, NULL);
+ 		if ((lo_avd.allowed & avd->allowed) == avd->allowed)
+ 			return;		/* no masked permission */
+ 		masked = ~lo_avd.allowed & avd->allowed;
+@@ -613,14 +614,48 @@ static void type_attribute_bounds_av(struct context *scontext,
+ 	}
+ }
+ 
+-/*
+- * Compute access vectors based on a context structure pair for
+- * the permissions in a particular class.
+- */
++void services_compute_operation(struct operation_decision *ops,
++				const struct avtab_node *node)
++{
++	const struct avtab_operation *rule = node->datum.ops;
++	u16 specified = node->key.specified & AVTAB_OP;
++	struct operation_perm *perms;
++	unsigned int i;
++
++	switch (specified) {
++	case AVTAB_OPNUM_ALLOWED:
++	case AVTAB_OPTYPE_ALLOWED:
++		/* An allow rule for any type turns on filtering. */
++		ops->filtered = true;
++		perms = &ops->allowed;
++		break;
++	case AVTAB_OPNUM_AUDITALLOW:
++	case AVTAB_OPTYPE_AUDITALLOW:
++		perms = &ops->auditallow;
++		break;
++	case AVTAB_OPNUM_DONTAUDIT:
++	case AVTAB_OPTYPE_DONTAUDIT:
++		perms = &ops->dontaudit;
++		break;
++	default:
++		return;
++	}
++
++	if (specified & AVTAB_OPTYPE) {
++		if (security_operation_test(&rule->perms, ops->type))
++			memset(perms->bits, 0xff, sizeof(perms->bits));
++	} else if (rule->type == ops->type) {
++		for (i = 0; i < ARRAY_SIZE(perms->bits); i++)
++			perms->bits[i] |= rule->perms.bits[i];
++	}
++}
++
++/* Compute access vectors and, for an ioctl, its operation bitmaps. */
+ static void context_struct_compute_av(struct context *scontext,
+ 				      struct context *tcontext,
+ 				      u16 tclass,
+-				      struct av_decision *avd)
++				      struct av_decision *avd,
++				      struct operation_decision *ops)
+ {
+ 	struct constraint_node *constraint;
+ 	struct role_allow *ra;
+@@ -649,6 +684,8 @@ static void context_struct_compute_av(struct context *scontext,
+ 	 */
+ 	avkey.target_class = tclass;
+ 	avkey.specified = AVTAB_AV;
++	if (ops)
++		avkey.specified |= AVTAB_OP;
+ 	sattr = flex_array_get(policydb.type_attr_map_array, scontext->type - 1);
+ 	BUG_ON(!sattr);
+ 	tattr = flex_array_get(policydb.type_attr_map_array, tcontext->type - 1);
+@@ -666,10 +703,14 @@ static void context_struct_compute_av(struct context *scontext,
+ 					avd->auditallow |= node->datum.data;
+ 				else if (node->key.specified == AVTAB_AUDITDENY)
+ 					avd->auditdeny &= node->datum.data;
++				else if (ops &&
++					 (node->key.specified & AVTAB_OP))
++					services_compute_operation(ops, node);
+ 			}
+ 
+ 			/* Check conditional av table for additional permissions */
+-			cond_compute_av(&policydb.te_cond_avtab, &avkey, avd);
++			cond_compute_av(&policydb.te_cond_avtab, &avkey,
++					avd, ops);
+ 
+ 		}
+ 	}
+@@ -907,6 +948,7 @@ static void avd_init(struct av_decision *avd)
+  * @tsid: target security identifier
+  * @tclass: target security class
+  * @avd: access vector decisions
++ * @ops: optional zeroed ioctl decision with its type field filled in
+  *
+  * Compute a set of access vector decisions based on the
+  * SID pair (@ssid, @tsid) for the permissions in @tclass.
+@@ -914,7 +956,8 @@ static void avd_init(struct av_decision *avd)
+ void security_compute_av(u32 ssid,
+ 			 u32 tsid,
+ 			 u16 orig_tclass,
+-			 struct av_decision *avd)
++			 struct av_decision *avd,
++			 struct operation_decision *ops)
+ {
+ 	u16 tclass;
+ 	struct context *scontext = NULL, *tcontext = NULL;
+@@ -948,7 +991,7 @@ void security_compute_av(u32 ssid,
+ 			goto allow;
+ 		goto out;
+ 	}
+-	context_struct_compute_av(scontext, tcontext, tclass, avd);
++	context_struct_compute_av(scontext, tcontext, tclass, avd, ops);
+ 	map_decision(orig_tclass, avd, policydb.allow_unknown);
+ out:
+ 	read_unlock(&policy_rwlock);
+@@ -994,7 +1037,7 @@ void security_compute_av_user(u32 ssid,
+ 		goto out;
+ 	}
+ 
+-	context_struct_compute_av(scontext, tcontext, tclass, avd);
++	context_struct_compute_av(scontext, tcontext, tclass, avd, NULL);
+  out:
+ 	read_unlock(&policy_rwlock);
+ 	return;
+diff --git a/security/selinux/ss/services.h b/security/selinux/ss/services.h
+index e8d907e9..4c136590 100755
+--- a/security/selinux/ss/services.h
++++ b/security/selinux/ss/services.h
+@@ -11,5 +11,11 @@
+ 
+ extern struct policydb policydb;
+ 
++struct avtab_node;
++struct operation_decision;
++
++void services_compute_operation(struct operation_decision *ops,
++				const struct avtab_node *node);
++
+ #endif	/* _SS_SERVICES_H_ */
+ 

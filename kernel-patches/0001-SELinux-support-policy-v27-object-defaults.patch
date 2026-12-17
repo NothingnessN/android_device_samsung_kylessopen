@@ -1,0 +1,242 @@
+From 15a1998453ef73dbadaeb1af2493ccc2799c2185 Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 00:27:32 +0300
+Subject: [PATCH 1/6] SELinux: support policy v27 object defaults
+
+Read and write per-class user, role, and MLS range defaults so the kernel can interpret these records in CM13 policies. Keep earlier policy layouts and the existing fallbacks when no defaults are present.
+
+Backport of fec734e1828b (Eric Paris) from android-msm-hammerhead-3.4-marshmallow-mr3.
+---
+ security/selinux/include/security.h |  3 ++-
+ security/selinux/ss/context.h       | 17 +++++++++++++++++
+ security/selinux/ss/mls.c           | 24 ++++++++++++++++++++++++
+ security/selinux/ss/policydb.c      | 25 +++++++++++++++++++++++++
+ security/selinux/ss/policydb.h      | 13 +++++++++++++
+ security/selinux/ss/services.c      | 29 +++++++++++++++++++----------
+ 6 files changed, 100 insertions(+), 11 deletions(-)
+
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index 3ba4feba..e08376ad 100755
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -31,13 +31,14 @@
+ #define POLICYDB_VERSION_BOUNDARY	24
+ #define POLICYDB_VERSION_FILENAME_TRANS	25
+ #define POLICYDB_VERSION_ROLETRANS	26
++#define POLICYDB_VERSION_NEW_OBJECT_DEFAULTS	27
+ 
+ /* Range of policy versions we understand*/
+ #define POLICYDB_VERSION_MIN   POLICYDB_VERSION_BASE
+ #ifdef CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX
+ #define POLICYDB_VERSION_MAX	CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX_VALUE
+ #else
+-#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_ROLETRANS
++#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_NEW_OBJECT_DEFAULTS
+ #endif
+ 
+ /* Mask for just the mount related flags */
+diff --git a/security/selinux/ss/context.h b/security/selinux/ss/context.h
+index 45e8fb05..adb39fb9 100755
+--- a/security/selinux/ss/context.h
++++ b/security/selinux/ss/context.h
+@@ -74,6 +74,23 @@ out:
+ 	return rc;
+ }
+ 
++/* Set both levels of dst to the high level of src. */
++static inline int mls_context_cpy_high(struct context *dst, struct context *src)
++{
++	int rc;
++
++	dst->range.level[0].sens = src->range.level[1].sens;
++	rc = ebitmap_cpy(&dst->range.level[0].cat, &src->range.level[1].cat);
++	if (rc)
++		return rc;
++
++	dst->range.level[1].sens = src->range.level[1].sens;
++	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[1].cat);
++	if (rc)
++		ebitmap_destroy(&dst->range.level[0].cat);
++	return rc;
++}
++
+ static inline int mls_context_cmp(struct context *c1, struct context *c2)
+ {
+ 	return ((c1->range.level[0].sens == c2->range.level[0].sens) &&
+diff --git a/security/selinux/ss/mls.c b/security/selinux/ss/mls.c
+index e9617421..2bbfa3e1 100755
+--- a/security/selinux/ss/mls.c
++++ b/security/selinux/ss/mls.c
+@@ -517,6 +517,8 @@ int mls_compute_sid(struct context *scontext,
+ {
+ 	struct range_trans rtr;
+ 	struct mls_range *r;
++	struct class_datum *cladatum;
++	int default_range = 0;
+ 
+ 	if (!policydb.mls_enabled)
+ 		return 0;
+@@ -530,6 +532,28 @@ int mls_compute_sid(struct context *scontext,
+ 		r = hashtab_search(policydb.range_tr, &rtr);
+ 		if (r)
+ 			return mls_range_set(newcontext, r);
++
++		if (tclass && tclass <= policydb.p_classes.nprim) {
++			cladatum = policydb.class_val_to_struct[tclass - 1];
++			if (cladatum)
++				default_range = cladatum->default_range;
++		}
++
++		switch (default_range) {
++		case DEFAULT_SOURCE_LOW:
++			return mls_context_cpy_low(newcontext, scontext);
++		case DEFAULT_SOURCE_HIGH:
++			return mls_context_cpy_high(newcontext, scontext);
++		case DEFAULT_SOURCE_LOW_HIGH:
++			return mls_context_cpy(newcontext, scontext);
++		case DEFAULT_TARGET_LOW:
++			return mls_context_cpy_low(newcontext, tcontext);
++		case DEFAULT_TARGET_HIGH:
++			return mls_context_cpy_high(newcontext, tcontext);
++		case DEFAULT_TARGET_LOW_HIGH:
++			return mls_context_cpy(newcontext, tcontext);
++		}
++
+ 		/* Fallthrough */
+ 	case AVTAB_CHANGE:
+ 		if ((tclass == policydb.process_class) || (sock == true))
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+index d246aca3..0a060d2e 100755
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -133,6 +133,11 @@ static struct policydb_compat_info policydb_compat[] = {
+ 		.sym_num	= SYM_NUM,
+ 		.ocon_num	= OCON_NUM,
+ 	},
++	{
++		.version	= POLICYDB_VERSION_NEW_OBJECT_DEFAULTS,
++		.sym_num	= SYM_NUM,
++		.ocon_num	= OCON_NUM,
++	},
+ };
+ 
+ static struct policydb_compat_info *policydb_lookup_compat(int version)
+@@ -1306,6 +1311,16 @@ static int class_read(struct policydb *p, struct hashtab *h, void *fp)
+ 			goto bad;
+ 	}
+ 
++	if (p->policyvers >= POLICYDB_VERSION_NEW_OBJECT_DEFAULTS) {
++		rc = next_entry(buf, fp, sizeof(u32) * 3);
++		if (rc)
++			goto bad;
++
++		cladatum->default_user = le32_to_cpu(buf[0]);
++		cladatum->default_role = le32_to_cpu(buf[1]);
++		cladatum->default_range = le32_to_cpu(buf[2]);
++	}
++
+ 	rc = hashtab_insert(h, key, cladatum);
+ 	if (rc)
+ 		goto bad;
+@@ -2834,6 +2849,16 @@ static int class_write(void *vkey, void *datum, void *ptr)
+ 	if (rc)
+ 		return rc;
+ 
++	if (p->policyvers >= POLICYDB_VERSION_NEW_OBJECT_DEFAULTS) {
++		buf[0] = cpu_to_le32(cladatum->default_user);
++		buf[1] = cpu_to_le32(cladatum->default_role);
++		buf[2] = cpu_to_le32(cladatum->default_range);
++
++		rc = put_entry(buf, sizeof(u32), 3, fp);
++		if (rc)
++			return rc;
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/security/selinux/ss/policydb.h b/security/selinux/ss/policydb.h
+index b846c038..bcfd5fc6 100755
+--- a/security/selinux/ss/policydb.h
++++ b/security/selinux/ss/policydb.h
+@@ -60,6 +60,19 @@ struct class_datum {
+ 	struct symtab permissions;	/* class-specific permission symbol table */
+ 	struct constraint_node *constraints;	/* constraints on class permissions */
+ 	struct constraint_node *validatetrans;	/* special transition rules */
++/* Options for the new object user and role. */
++#define DEFAULT_SOURCE		1
++#define DEFAULT_TARGET		2
++	char default_user;
++	char default_role;
++/* Options for the new object MLS range. */
++#define DEFAULT_SOURCE_LOW	1
++#define DEFAULT_SOURCE_HIGH	2
++#define DEFAULT_SOURCE_LOW_HIGH	3
++#define DEFAULT_TARGET_LOW	4
++#define DEFAULT_TARGET_HIGH	5
++#define DEFAULT_TARGET_LOW_HIGH	6
++	char default_range;
+ };
+ 
+ /* Role attributes */
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 973e00e3..3fc78a42 100755
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -1391,6 +1391,7 @@ static int security_compute_sid(u32 ssid,
+ 				u32 *out_sid,
+ 				bool kern)
+ {
++	struct class_datum *cladatum = NULL;
+ 	struct context *scontext = NULL, *tcontext = NULL, newcontext;
+ 	struct role_trans *roletr = NULL;
+ 	struct avtab_key avkey;
+@@ -1439,12 +1440,17 @@ static int security_compute_sid(u32 ssid,
+ 		goto out_unlock;
+ 	}
+ 
++	if (tclass && tclass <= policydb.p_classes.nprim)
++		cladatum = policydb.class_val_to_struct[tclass - 1];
++
+ 	/* Set the user identity. */
+ 	switch (specified) {
+ 	case AVTAB_TRANSITION:
+ 	case AVTAB_CHANGE:
+-		/* Use the process user identity. */
+-		newcontext.user = scontext->user;
++		if (cladatum && cladatum->default_user == DEFAULT_TARGET)
++			newcontext.user = tcontext->user;
++		else
++			newcontext.user = scontext->user;
+ 		break;
+ 	case AVTAB_MEMBER:
+ 		/* Use the related object owner. */
+@@ -1452,17 +1458,20 @@ static int security_compute_sid(u32 ssid,
+ 		break;
+ 	}
+ 
+-	/* Set the role and type to default values. */
+-	if ((tclass == policydb.process_class) || (sock == true)) {
+-		/* Use the current role and type of process. */
++	if (cladatum && cladatum->default_role == DEFAULT_SOURCE)
+ 		newcontext.role = scontext->role;
+-		newcontext.type = scontext->type;
+-	} else {
+-		/* Use the well-defined object role. */
++	else if (cladatum && cladatum->default_role == DEFAULT_TARGET)
++		newcontext.role = tcontext->role;
++	else if (tclass == policydb.process_class || sock)
++		newcontext.role = scontext->role;
++	else
+ 		newcontext.role = OBJECT_R_VAL;
+-		/* Use the type of the related object. */
++
++	/* Use the process type for processes and sockets by default. */
++	if (tclass == policydb.process_class || sock)
++		newcontext.type = scontext->type;
++	else
+ 		newcontext.type = tcontext->type;
+-	}
+ 
+ 	/* Look for a type transition/member/change rule. */
+ 	avkey.source_type = scontext->type;

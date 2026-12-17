@@ -1,0 +1,336 @@
+From a1025b1a59b27447284eb0f9e163b6f6ce64876b Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 00:39:20 +0300
+Subject: [PATCH 5/6] Binder: enforce Marshmallow SELinux IPC permissions
+
+Add the four Binder LSM hooks and the binder class mapping. Check outgoing calls, context manager registration, and Binder object and file transfers at the existing driver decision points without changing the 32-bit protocol.
+
+Check new object exports before creating the source node and check a file before reserving a target fd. Reuse the existing transaction unwinding and use the receiver credentials for fd and inode access.
+
+Backport of a4cee8829475 (Devin Kim and Stephen Smalley) from android-msm-hammerhead-3.4-marshmallow-mr3.
+---
+ drivers/staging/android/binder.c    | 30 +++++++++++++++--
+ include/linux/security.h            | 52 +++++++++++++++++++++++++++++
+ security/capability.c               | 27 +++++++++++++++
+ security/security.c                 | 23 +++++++++++++
+ security/selinux/hooks.c            | 48 ++++++++++++++++++++++++++
+ security/selinux/include/classmap.h |  2 ++
+ 6 files changed, 180 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/staging/android/binder.c b/drivers/staging/android/binder.c
+index a0763da9..43e7a1df 100755
+--- a/drivers/staging/android/binder.c
++++ b/drivers/staging/android/binder.c
+@@ -30,6 +30,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/rbtree.h>
+ #include <linux/sched.h>
++#include <linux/security.h>
+ #include <linux/seq_file.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+@@ -1487,6 +1488,10 @@ static void binder_transaction(struct binder_proc *proc,
+ 			return_error = BR_DEAD_REPLY;
+ 			goto err_dead_binder;
+ 		}
++		if (security_binder_transaction(proc->tsk, target_proc->tsk)) {
++			return_error = BR_FAILED_REPLY;
++			goto err_invalid_target_handle;
++		}
+ 		if (!(tr->flags & TF_ONE_WAY) && thread->transaction_stack) {
+ 			struct binder_transaction *tmp;
+ 			tmp = thread->transaction_stack;
+@@ -1614,8 +1619,14 @@ static void binder_transaction(struct binder_proc *proc,
+ 		case BINDER_TYPE_BINDER:
+ 		case BINDER_TYPE_WEAK_BINDER: {
+ 			struct binder_ref *ref;
+-			struct binder_node *node = binder_get_node(proc,
+-								fp->binder);
++			struct binder_node *node;
++
++			if (security_binder_transfer_binder(proc->tsk,
++							    target_proc->tsk)) {
++				return_error = BR_FAILED_REPLY;
++				goto err_binder_get_ref_for_node_failed;
++			}
++			node = binder_get_node(proc, fp->binder);
+ 			if (node == NULL) {
+ 				node = binder_new_node(proc, fp->binder,
+ 								fp->cookie);
+@@ -1666,6 +1677,11 @@ static void binder_transaction(struct binder_proc *proc,
+ 				return_error = BR_FAILED_REPLY;
+ 				goto err_binder_get_ref_failed;
+ 			}
++			if (security_binder_transfer_binder(proc->tsk,
++							    target_proc->tsk)) {
++				return_error = BR_FAILED_REPLY;
++				goto err_binder_get_ref_failed;
++			}
+ 			if (ref->node->proc == target_proc) {
+ 				if (fp->type == BINDER_TYPE_HANDLE)
+ 					fp->type = BINDER_TYPE_BINDER;
+@@ -1734,6 +1750,13 @@ static void binder_transaction(struct binder_proc *proc,
+ 				return_error = BR_FAILED_REPLY;
+ 				goto err_fget_failed;
+ 			}
++			if (security_binder_transfer_file(proc->tsk,
++							  target_proc->tsk,
++							  file)) {
++				fput(file);
++				return_error = BR_FAILED_REPLY;
++				goto err_fd_not_allowed;
++			}
+ 			target_fd = task_get_unused_fd_flags(target_proc,
+ 								O_CLOEXEC);
+ 			if (target_fd < 0) {
+@@ -2758,6 +2781,9 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 			ret = -EBUSY;
+ 			goto err;
+ 		}
++		ret = security_binder_set_context_mgr(proc->tsk);
++		if (ret)
++			goto err;
+ 		if (binder_context_mgr_uid != -1) {
+ 			if (binder_context_mgr_uid != current->cred->euid) {
+ 				binder_debug(BINDER_DEBUG_TOP_ERRORS,
+diff --git a/include/linux/security.h b/include/linux/security.h
+index e04bbd88..6486611c 100755
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -1225,6 +1225,19 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
+  *	@alter contains the flag indicating whether changes are to be made.
+  *	Return 0 if permission is granted.
+  *
++ * @binder_set_context_mgr:
++ *	Check whether @mgr may become the Binder context manager.
++ *	Return 0 if permission is granted.
++ * @binder_transaction:
++ *	Check whether @from may initiate a Binder transaction to @to.
++ *	Return 0 if permission is granted.
++ * @binder_transfer_binder:
++ *	Check whether @from may send a Binder reference to @to.
++ *	Return 0 if permission is granted.
++ * @binder_transfer_file:
++ *	Check whether @from may pass an open @file to @to over Binder.
++ *	Return 0 if permission is granted.
++ *
+  * @ptrace_access_check:
+  *	Check permission before allowing the current process to trace the
+  *	@child process.
+@@ -1380,6 +1393,14 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
+ struct security_operations {
+ 	char name[SECURITY_NAME_MAX + 1];
+ 
++	int (*binder_set_context_mgr) (struct task_struct *mgr);
++	int (*binder_transaction) (struct task_struct *from,
++				   struct task_struct *to);
++	int (*binder_transfer_binder) (struct task_struct *from,
++				       struct task_struct *to);
++	int (*binder_transfer_file) (struct task_struct *from,
++				     struct task_struct *to, struct file *file);
++
+ 	int (*ptrace_access_check) (struct task_struct *child, unsigned int mode);
+ 	int (*ptrace_traceme) (struct task_struct *parent);
+ 	int (*capget) (struct task_struct *target,
+@@ -1662,6 +1683,13 @@ extern int security_module_enable(struct security_operations *ops);
+ extern int register_security(struct security_operations *ops);
+ 
+ /* Security operations */
++int security_binder_set_context_mgr(struct task_struct *mgr);
++int security_binder_transaction(struct task_struct *from,
++				struct task_struct *to);
++int security_binder_transfer_binder(struct task_struct *from,
++				    struct task_struct *to);
++int security_binder_transfer_file(struct task_struct *from,
++				  struct task_struct *to, struct file *file);
+ int security_ptrace_access_check(struct task_struct *child, unsigned int mode);
+ int security_ptrace_traceme(struct task_struct *parent);
+ int security_capget(struct task_struct *target,
+@@ -1845,6 +1873,30 @@ static inline int security_init(void)
+ 	return 0;
+ }
+ 
++static inline int security_binder_set_context_mgr(struct task_struct *mgr)
++{
++	return 0;
++}
++
++static inline int security_binder_transaction(struct task_struct *from,
++					      struct task_struct *to)
++{
++	return 0;
++}
++
++static inline int security_binder_transfer_binder(struct task_struct *from,
++						  struct task_struct *to)
++{
++	return 0;
++}
++
++static inline int security_binder_transfer_file(struct task_struct *from,
++						struct task_struct *to,
++						struct file *file)
++{
++	return 0;
++}
++
+ static inline int security_ptrace_access_check(struct task_struct *child,
+ 					     unsigned int mode)
+ {
+diff --git a/security/capability.c b/security/capability.c
+index bbb51156..a50ab895 100755
+--- a/security/capability.c
++++ b/security/capability.c
+@@ -12,6 +12,29 @@
+ 
+ #include <linux/security.h>
+ 
++static int cap_binder_set_context_mgr(struct task_struct *mgr)
++{
++	return 0;
++}
++
++static int cap_binder_transaction(struct task_struct *from,
++				  struct task_struct *to)
++{
++	return 0;
++}
++
++static int cap_binder_transfer_binder(struct task_struct *from,
++				      struct task_struct *to)
++{
++	return 0;
++}
++
++static int cap_binder_transfer_file(struct task_struct *from,
++				    struct task_struct *to, struct file *file)
++{
++	return 0;
++}
++
+ static int cap_syslog(int type)
+ {
+ 	return 0;
+@@ -874,6 +897,10 @@ static void cap_audit_rule_free(void *lsmrule)
+ 
+ void __init security_fixup_ops(struct security_operations *ops)
+ {
++	set_to_cap_if_null(ops, binder_set_context_mgr);
++	set_to_cap_if_null(ops, binder_transaction);
++	set_to_cap_if_null(ops, binder_transfer_binder);
++	set_to_cap_if_null(ops, binder_transfer_file);
+ 	set_to_cap_if_null(ops, ptrace_access_check);
+ 	set_to_cap_if_null(ops, ptrace_traceme);
+ 	set_to_cap_if_null(ops, capget);
+diff --git a/security/security.c b/security/security.c
+index c636aa8a..4e224a15 100755
+--- a/security/security.c
++++ b/security/security.c
+@@ -129,6 +129,29 @@ int __init register_security(struct security_operations *ops)
+ 
+ /* Security operations */
+ 
++int security_binder_set_context_mgr(struct task_struct *mgr)
++{
++	return security_ops->binder_set_context_mgr(mgr);
++}
++
++int security_binder_transaction(struct task_struct *from,
++				struct task_struct *to)
++{
++	return security_ops->binder_transaction(from, to);
++}
++
++int security_binder_transfer_binder(struct task_struct *from,
++				    struct task_struct *to)
++{
++	return security_ops->binder_transfer_binder(from, to);
++}
++
++int security_binder_transfer_file(struct task_struct *from,
++				  struct task_struct *to, struct file *file)
++{
++	return security_ops->binder_transfer_file(from, to, file);
++}
++
+ int security_ptrace_access_check(struct task_struct *child, unsigned int mode)
+ {
+ 	return security_ops->ptrace_access_check(child, mode);
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 77330fe9..fd2dd17b 100755
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -1805,6 +1805,49 @@ static inline u32 open_file_to_av(struct file *file)
+ 
+ /* Hook functions begin here. */
+ 
++static int selinux_binder_set_context_mgr(struct task_struct *mgr)
++{
++	return avc_has_perm(current_sid(), task_sid(mgr), SECCLASS_BINDER,
++			    BINDER__SET_CONTEXT_MGR, NULL);
++}
++
++static int selinux_binder_transaction(struct task_struct *from,
++				      struct task_struct *to)
++{
++	u32 sid = current_sid();
++	u32 fromsid = task_sid(from);
++	int rc;
++
++	if (sid != fromsid) {
++		rc = avc_has_perm(sid, fromsid, SECCLASS_BINDER,
++				  BINDER__IMPERSONATE, NULL);
++		if (rc)
++			return rc;
++	}
++
++	return avc_has_perm(fromsid, task_sid(to), SECCLASS_BINDER,
++			    BINDER__CALL, NULL);
++}
++
++static int selinux_binder_transfer_binder(struct task_struct *from,
++					  struct task_struct *to)
++{
++	return avc_has_perm(task_sid(from), task_sid(to), SECCLASS_BINDER,
++			    BINDER__TRANSFER, NULL);
++}
++
++static int selinux_binder_transfer_file(struct task_struct *from,
++					struct task_struct *to,
++					struct file *file)
++{
++	const struct cred *cred = get_task_cred(to);
++	int rc;
++
++	rc = file_has_perm(cred, file, file_to_av(file));
++	put_cred(cred);
++	return rc;
++}
++
+ static int selinux_ptrace_access_check(struct task_struct *child,
+ 				     unsigned int mode)
+ {
+@@ -5482,6 +5525,11 @@ static int selinux_key_getsecurity(struct key *key, char **_buffer)
+ static struct security_operations selinux_ops = {
+ 	.name =				"selinux",
+ 
++	.binder_set_context_mgr =	selinux_binder_set_context_mgr,
++	.binder_transaction =		selinux_binder_transaction,
++	.binder_transfer_binder =	selinux_binder_transfer_binder,
++	.binder_transfer_file =		selinux_binder_transfer_file,
++
+ 	.ptrace_access_check =		selinux_ptrace_access_check,
+ 	.ptrace_traceme =		selinux_ptrace_traceme,
+ 	.capget =			selinux_capget,
+diff --git a/security/selinux/include/classmap.h b/security/selinux/include/classmap.h
+index b8c53723..2c66ade2 100755
+--- a/security/selinux/include/classmap.h
++++ b/security/selinux/include/classmap.h
+@@ -149,5 +149,7 @@ struct security_class_mapping secclass_map[] = {
+ 	{ "kernel_service", { "use_as_override", "create_files_as", NULL } },
+ 	{ "tun_socket",
+ 	  { COMMON_SOCK_PERMS, NULL } },
++	{ "binder",
++	  { "impersonate", "call", "set_context_mgr", "transfer", NULL } },
+ 	{ NULL }
+   };

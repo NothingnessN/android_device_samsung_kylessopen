@@ -1,0 +1,66 @@
+diff --git a/system/netd/server/RouteController.cpp b/system/netd/server/RouteController.cpp
+index 889779d..dae2780 100644
+--- a/system/netd/server/RouteController.cpp
++++ b/system/netd/server/RouteController.cpp
+@@ -257,6 +257,13 @@ int padInterfaceName(const char* input, char* name, size_t* length, uint16_t* pa
+ WARN_UNUSED_RESULT int modifyIpRule(uint16_t action, uint32_t priority, uint32_t table,
+                                     uint32_t fwmark, uint32_t mask, const char* iif,
+                                     const char* oif, uid_t uidStart, uid_t uidEnd) {
++    // The 3.0.101 kernel this device runs does not implement the FRA_UID_START/FRA_UID_END
++    // fib-rule attributes, so rules with a UID range are rejected with EINVAL. Remember that
++    // after the first failure and transparently fall back to a rule without the UID selector.
++    // Without this, netd cannot add wlan0 (or mobile) to a network, leaving it without routes
++    // and DNS.
++    static bool uidRulesSupported = true;
++
+     // Ensure that if you set a bit in the fwmark, it's not being ignored by the mask.
+     if (fwmark & ~mask) {
+         ALOGE("mask 0x%x does not select all the bits set in fwmark 0x%x", mask, fwmark);
+@@ -280,7 +287,7 @@ WARN_UNUSED_RESULT int modifyIpRule(uint16_t action, uint32_t priority, uint32_t
+         ALOGE("incompatible start and end UIDs (%u vs %u)", uidStart, uidEnd);
+         return -EUSERS;
+     }
+-    bool isUidRule = (uidStart != INVALID_UID);
++    bool isUidRule = (uidStart != INVALID_UID) && uidRulesSupported;
+ 
+     // Assemble a rule request and put it in an array of iovec structures.
+     fib_rule_hdr rule = {
+@@ -327,7 +334,22 @@ WARN_UNUSED_RESULT int modifyIpRule(uint16_t action, uint32_t priority, uint32_t
+     uint16_t flags = (action == RTM_NEWRULE) ? NETLINK_CREATE_REQUEST_FLAGS : NETLINK_REQUEST_FLAGS;
+     for (size_t i = 0; i < ARRAY_SIZE(AF_FAMILIES); ++i) {
+         rule.family = AF_FAMILIES[i];
+-        if (int ret = sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov))) {
++        int ret = sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov));
++        if (ret == -EINVAL && isUidRule) {
++            // Kernel does not understand UID ranges; retry without the UID attributes.
++            uidRulesSupported = false;
++            isUidRule = false;
++            iov[10].iov_len = 0;
++            iov[11].iov_len = 0;
++            iov[12].iov_len = 0;
++            iov[13].iov_len = 0;
++            ret = sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov));
++        }
++        if (ret) {
++            ALOGE("rule action=%u family=%u prio=%u table=%u uid=%u-%u iif=%s oif=%s "
++                  "fwmark=0x%x mask=0x%x failed (%s)",
++                  action, rule.family, priority, table, uidStart, uidEnd,
++                  iif ? iif : "-", oif ? oif : "-", fwmark, mask, strerror(-ret));
+             return ret;
+         }
+     }
+@@ -426,7 +448,13 @@ WARN_UNUSED_RESULT int modifyIpRoute(uint16_t action, uint32_t table, const char
+ 
+     uint16_t flags = (action == RTM_NEWROUTE) ? NETLINK_CREATE_REQUEST_FLAGS :
+                                                 NETLINK_REQUEST_FLAGS;
+-    return sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov));
++    int routeRet = sendNetlinkRequest(action, flags, iov, ARRAY_SIZE(iov));
++    if (routeRet) {
++        ALOGE("route action=%u table=%u iface=%s dst=%s nexthop=%s family=%u failed (%s)",
++              action, table, interface, destination, nexthop ? nexthop : "-", family,
++              strerror(-routeRet));
++    }
++    return routeRet;
+ }
+ 
+ // An iptables rule to mark incoming packets on a network with the netId of the network.

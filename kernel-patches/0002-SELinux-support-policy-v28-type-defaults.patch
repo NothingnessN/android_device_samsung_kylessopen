@@ -1,0 +1,115 @@
+From 8add0a75836ba49649ae148b63fe49bb27366b9f Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 00:28:11 +0300
+Subject: [PATCH 2/6] SELinux: support policy v28 type defaults
+
+Decode and preserve per-class default_type selectors. Use the selected source or target type where explicit type rules do not override the default.
+
+Backport of ba23dc0e0a83 (Eric Paris) from android-msm-hammerhead-3.4-marshmallow-mr3.
+---
+ security/selinux/include/security.h |  3 ++-
+ security/selinux/ss/policydb.c      | 19 +++++++++++++++++++
+ security/selinux/ss/policydb.h      |  3 ++-
+ security/selinux/ss/services.c      |  7 +++++--
+ 4 files changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index e08376ad..8f869731 100755
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -32,13 +32,14 @@
+ #define POLICYDB_VERSION_FILENAME_TRANS	25
+ #define POLICYDB_VERSION_ROLETRANS	26
+ #define POLICYDB_VERSION_NEW_OBJECT_DEFAULTS	27
++#define POLICYDB_VERSION_DEFAULT_TYPE	28
+ 
+ /* Range of policy versions we understand*/
+ #define POLICYDB_VERSION_MIN   POLICYDB_VERSION_BASE
+ #ifdef CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX
+ #define POLICYDB_VERSION_MAX	CONFIG_SECURITY_SELINUX_POLICYDB_VERSION_MAX_VALUE
+ #else
+-#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_NEW_OBJECT_DEFAULTS
++#define POLICYDB_VERSION_MAX	POLICYDB_VERSION_DEFAULT_TYPE
+ #endif
+ 
+ /* Mask for just the mount related flags */
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+index 0a060d2e..d3db927a 100755
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -138,6 +138,11 @@ static struct policydb_compat_info policydb_compat[] = {
+ 		.sym_num	= SYM_NUM,
+ 		.ocon_num	= OCON_NUM,
+ 	},
++	{
++		.version	= POLICYDB_VERSION_DEFAULT_TYPE,
++		.sym_num	= SYM_NUM,
++		.ocon_num	= OCON_NUM,
++	},
+ };
+ 
+ static struct policydb_compat_info *policydb_lookup_compat(int version)
+@@ -1321,6 +1326,13 @@ static int class_read(struct policydb *p, struct hashtab *h, void *fp)
+ 		cladatum->default_range = le32_to_cpu(buf[2]);
+ 	}
+ 
++	if (p->policyvers >= POLICYDB_VERSION_DEFAULT_TYPE) {
++		rc = next_entry(buf, fp, sizeof(u32));
++		if (rc)
++			goto bad;
++		cladatum->default_type = le32_to_cpu(buf[0]);
++	}
++
+ 	rc = hashtab_insert(h, key, cladatum);
+ 	if (rc)
+ 		goto bad;
+@@ -2859,6 +2871,13 @@ static int class_write(void *vkey, void *datum, void *ptr)
+ 			return rc;
+ 	}
+ 
++	if (p->policyvers >= POLICYDB_VERSION_DEFAULT_TYPE) {
++		buf[0] = cpu_to_le32(cladatum->default_type);
++		rc = put_entry(buf, sizeof(u32), 1, fp);
++		if (rc)
++			return rc;
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/security/selinux/ss/policydb.h b/security/selinux/ss/policydb.h
+index bcfd5fc6..0d5c6fba 100755
+--- a/security/selinux/ss/policydb.h
++++ b/security/selinux/ss/policydb.h
+@@ -60,11 +60,12 @@ struct class_datum {
+ 	struct symtab permissions;	/* class-specific permission symbol table */
+ 	struct constraint_node *constraints;	/* constraints on class permissions */
+ 	struct constraint_node *validatetrans;	/* special transition rules */
+-/* Options for the new object user and role. */
++/* Options for the new object user, role, and type. */
+ #define DEFAULT_SOURCE		1
+ #define DEFAULT_TARGET		2
+ 	char default_user;
+ 	char default_role;
++	char default_type;
+ /* Options for the new object MLS range. */
+ #define DEFAULT_SOURCE_LOW	1
+ #define DEFAULT_SOURCE_HIGH	2
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 3fc78a42..ecc395c9 100755
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -1467,8 +1467,11 @@ static int security_compute_sid(u32 ssid,
+ 	else
+ 		newcontext.role = OBJECT_R_VAL;
+ 
+-	/* Use the process type for processes and sockets by default. */
+-	if (tclass == policydb.process_class || sock)
++	if (cladatum && cladatum->default_type == DEFAULT_SOURCE)
++		newcontext.type = scontext->type;
++	else if (cladatum && cladatum->default_type == DEFAULT_TARGET)
++		newcontext.type = tcontext->type;
++	else if (tclass == policydb.process_class || sock)
+ 		newcontext.type = scontext->type;
+ 	else
+ 		newcontext.type = tcontext->type;

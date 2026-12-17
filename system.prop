@@ -1,0 +1,28 @@
+#
+# Extra system properties for kylessopen CM13.
+#
+
+# Bluetooth (CSR7820, BCSP on ttyHS0)
+ro.bt.bdaddr_path=/data/misc/bluedroid/bdaddr
+
+# Telephony / RIL
+rild.libpath=/system/lib/libril-qc-1.so
+rild.libargs=-d /dev/smd0
+ril.subscription.types=NV,RUIM
+ro.telephony.call_ring.multiple=false
+ro.telephony.call_ring.delay=3000
+
+# Qualcomm platform
+com.qc.hardware=true
+ro.vendor.extension_library=/system/lib/libqc-opt.so
+
+# Legacy display / performance tuning
+debug.sf.hw=1
+debug.gr.numframebuffers=3
+ro.max.fling_velocity=4000
+ro.zygote.disable_gl_preload=true
+
+# Memory tuning for the 641 MiB device (keep low-RAM mode)
+persist.sys.purgeable_assets=1
+sys.mem.max_hidden_apps=10
+ro.ksm.default=1

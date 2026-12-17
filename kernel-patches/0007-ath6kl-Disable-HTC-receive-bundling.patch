@@ -1,0 +1,31 @@
+diff --git a/drivers/net/wireless/ath/ath6kl/htc.c b/drivers/net/wireless/ath/ath6kl/htc.c
+index ad63960b..2aa28396 100644
+--- a/drivers/net/wireless/ath/ath6kl/htc.c
++++ b/drivers/net/wireless/ath/ath6kl/htc.c
+@@ -1036,7 +1036,7 @@ static int htc_setup_tx_complete(struct htc_target *target)
+ 		setup_comp_ext->msg_id =
+ 			cpu_to_le16(HTC_MSG_SETUP_COMPLETE_EX_ID);
+ 
+-		if (target->msg_per_bndl_max > 0) {
++		if (target->rx_bndl_enable && target->msg_per_bndl_max > 0) {
+ 			/* Indicate HTC bundling to the target */
+ 			flags |= HTC_SETUP_COMP_FLG_RX_BNDL_EN;
+ 			setup_comp_ext->msg_per_rxbndl =
+@@ -2616,8 +2616,15 @@ static void htc_setup_msg_bndl(struct htc_target *target)
+ 		/* tx_bndl_mask is enabled per AC, each has 1 bit */
+ 		target->tx_bndl_mask = (1 << WMM_NUM_AC) - 1;
+ 
+-	if (target->max_rx_bndl_sz)
+-		target->rx_bndl_enable = true;
++	/*
++	 * Receive bundling stays disabled (rx_bndl_enable default false).
++	 * With this target/firmware the bundled receive path ends up in
++	 * ath6kl_htc_rx_fetch() with a corrupt packet pointer and page
++	 * faults ksdioirqd, rebooting the device as soon as a real data
++	 * connection comes up.  Single packet fetches are fine and
++	 * transmit bundling is left untouched.
++	 */
++	ath6kl_info("NothingnessN: HTC receive bundling disabled\n");
+ 
+ 	if ((target->tgt_cred_sz % target->block_sz) != 0) {
+ 		ath6kl_warn("credit size: %d is not block aligned! Disabling send bundling\n",

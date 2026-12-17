@@ -7,5 +7,5 @@
 /dev/block/mmcblk0p25             /data      f2fs   noatime,nosuid,nodev,discard,inline_xattr    wait,encryptable=footer,length=-16384
 /dev/block/mmcblk0p8              /boot      emmc   defaults                                     defaults
 /dev/block/mmcblk0p12             /recovery  emmc   defaults                                     defaults
-/devices/platform/msm_sdcc.1/mmc_host/mmc1 auto auto defaults                                    voldmanaged=sdcard0:auto
+/devices/platform/msm_sdcc.1/mmc_host/mmc1* auto auto defaults                                   voldmanaged=sdcard1:auto,encryptable=userdata
 /dev/block/zram0                  none       swap   defaults                                     wait,zramsize=134217728

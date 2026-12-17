@@ -1,0 +1,167 @@
+EGLSUBANDROID.SO DISASSEMBLY EVIDENCE  (UNBUILT / UNVERIFIED - static read only)
+===============================================================================
+
+Binary under study (GT-S7560 / CM11 prebuilt dump, unchanged in this port):
+  device/prebuilt/system/lib/egl/eglsubAndroid.so
+  size   29,916 bytes
+  sha256 fe31c605b104d63380ab99f42811bb42a559995324dc5475ee61adbca551adae
+  SONAME eglsubAndroid.so
+  dynamic flags: SYMBOLIC TEXTREL BIND_NOW
+
+Canonical reproduction command requested for the handset-side/toolchain check:
+
+  arm-none-eabi-objdump -d -M force-thumb \
+    --start-address=0x15f8 --stop-address=0x1748 \
+    device/prebuilt/system/lib/egl/eglsubAndroid.so
+
+Whole-file variant:
+
+  arm-none-eabi-objdump -d -M force-thumb \
+    device/prebuilt/system/lib/egl/eglsubAndroid.so > eglsub-disasm.txt
+
+That tool is not installed on this machine. The identical instruction stream
+below was produced with the local LLVM toolchain:
+
+  ~/nothing-toolchain/clang/bin/llvm-objdump -d \
+    --triple=thumbv7-none-eabi --start-address=0x15f8 --stop-address=0x1748 \
+    device/prebuilt/system/lib/egl/eglsubAndroid.so
+
+Both tools decode the same bytes; only column formatting differs. The full
+7,409-line dump is retained at ~/kylessopen-refs/blobs/kyle-eglsub.thumb.dis
+and can be regenerated with the same llvm command without --start/--stop.
+
+WHAT THE CODE PROVES
+--------------------
+`GetScreenInfo` is the only caller of the legacy display entry point.
+
+  * 0x163e  blx 0x131c -> PLT slot for
+            android::SurfaceComposerClient::getDisplayInfo(int, DisplayInfo*)
+  * r0 = 0 (display id), r1 = sp+20 (output buffer, 60 bytes)
+  * 0x163a  str r1,[sp,#28] with r1=32 writes 32 at buffer offset +8
+            (legacy PixelFormatInfo::version = sizeof(PixelFormatInfo) = 32)
+  * 0x164a  vldr s1,[sp,#72]  reads buffer offset +52  -> xdpi
+  * 0x1670  vldr s5,[sp,#76]  reads buffer offset +56  -> ydpi
+
+Only xdpi/ydpi are consumed. Each is converted as
+  int(value + 0.5) * (100/2.54)
+i.e. scaled from dots-per-inch to dots-per-cm and truncated.
+
+MATCHED ICS STRUCT (androidd's LP32 layout, confirmed by compiling the
+jb header with `g++ -m32`: sizeof(PixelFormatInfo)=32, sizeof(DisplayInfo)=60)
+
+  offset  size  field
+       0     4  uint32_t w
+       4     4  uint32_t h
+       8    32  PixelFormatInfo (version@+0, format@+4, bytesPerPixel@+8,
+                 bitsPerPixel@+12, component sizes@+16..+23,
+                 components@+24, reserved@+25..+27, reserved1@+28)
+      40     1  uint8_t orientation
+      41     3  uint8_t reserved[3]
+      44     4  float fps
+      48     4  float density
+      52     4  float xdpi     <-- read at 0x164a
+      56     4  float ydpi     <-- read at 0x1670
+      60       total
+
+CM13's DisplayInfo is a different, smaller struct (w@0, h@4, xdpi@8, ydpi@12,
+fps@16, density@20, orientation@24). Passing CM13's object directly would make
+the blob read garbage for xdpi/ydpi, so a compatibility shim must fill the
+60-byte ICS object at the blob's expected offsets.
+
+REFERENCE BLOBS DO NOT HAVE THIS PROBLEM
+----------------------------------------
+CM13-Y300 and I8552-CM ship a byte-identical newer eglsubAndroid.so
+(size 38,128, sha256 555d9d6f882ab302f36486402bc7675ea1f16446d05b50dde1887de7ffa450c7).
+`grep GetScreenInfo` on their dumps returns nothing: the function and the
+getDisplayInfo import are gone. They also carry no DT_TEXTREL. That newer
+generation is not usable here because its libgsl.so expects the 3.4 KGSL ABI,
+libsync fence events and libadreno_utils.so.
+
+FUNCTION BODY
+-------------
+
+000015f8 <GetScreenInfo>:
+    15f8: f0 b5        	push	{r4, r5, r6, r7, lr}
+    15fa: 05 46        	mov	r5, r0
+    15fc: 3a 4e        	ldr	r6, [pc, #232]          @ 0x16e8 <GetScreenInfo+0xf0>
+    15fe: 95 b0        	sub	sp, #84
+    1600: 0c 46        	mov	r4, r1
+    1602: 7e 44        	add	r6, pc
+    1604: 36 68        	ldr	r6, [r6]
+    1606: 33 68        	ldr	r3, [r6]
+    1608: 1a 07        	lsls	r2, r3, #28
+    160a: 0c d5        	bpl	0x1626 <GetScreenInfo+0x2e> @ imm = #24
+    160c: 37 49        	ldr	r1, [pc, #220]          @ 0x16ec <GetScreenInfo+0xf4>
+    160e: 27 23        	movs	r3, #39
+    1610: 37 4a        	ldr	r2, [pc, #220]          @ 0x16f0 <GetScreenInfo+0xf8>
+    1612: 38 48        	ldr	r0, [pc, #224]          @ 0x16f4 <GetScreenInfo+0xfc>
+    1614: 79 44        	add	r1, pc
+    1616: 7a 44        	add	r2, pc
+    1618: 00 92        	str	r2, [sp]
+    161a: 78 44        	add	r0, pc
+    161c: 00 22        	movs	r2, #0
+    161e: 01 90        	str	r0, [sp, #4]
+    1620: 05 20        	movs	r0, #5
+    1622: ff f7 6a ee  	blx	0x12f8 <.plt+0x14>      @ imm = #-812
+    1626: 18 20        	movs	r0, #24
+    1628: ff f7 6c ee  	blx	0x1304 <.plt+0x20>      @ imm = #-808
+    162c: 07 46        	mov	r7, r0
+    162e: ff f7 70 ee  	blx	0x1310 <.plt+0x2c>      @ imm = #-800
+    1632: 00 2f        	cmp	r7, #0
+    1634: 41 d0        	beq	0x16ba <GetScreenInfo+0xc2> @ imm = #130
+    1636: 20 21        	movs	r1, #32
+    1638: 00 20        	movs	r0, #0
+    163a: 07 91        	str	r1, [sp, #28]
+    163c: 05 a9        	add	r1, sp, #20
+    163e: ff f7 6e ee  	blx	0x131c <.plt+0x38>      @ imm = #-804
+    1642: 50 bb        	cbnz	r0, 0x169a <GetScreenInfo+0xa2> @ imm = #84
+    1644: 9d b1        	cbz	r5, 0x166e <GetScreenInfo+0x76> @ imm = #38
+    1646: f6 ee 00 0b  	vmov.f64	d16, #5.000000e-01
+    164a: dd ed 12 0a  	vldr	s1, [sp, #72]
+    164e: b7 ee e0 1a  	vcvt.f64.f32	d1, s1
+    1652: 71 ee 20 1b  	vadd.f64	d17, d1, d16
+    1656: df ed 22 0b  	vldr	d16, [pc, #136]         @ 0x16e0 <GetScreenInfo+0xe8>
+    165a: bd ee e1 0b  	vcvt.s32.f64	s0, d17
+    165e: f8 ee c0 1b  	vcvt.f64.s32	d17, s0
+    1662: 61 ee a0 0b  	vmul.f64	d16, d17, d16
+    1666: fd ee e0 7b  	vcvt.s32.f64	s15, d16
+    166a: c5 ed 00 7a  	vstr	s15, [r5]
+    166e: 24 b3        	cbz	r4, 0x16ba <GetScreenInfo+0xc2> @ imm = #72
+    1670: dd ed 13 2a  	vldr	s5, [sp, #76]
+    1674: b7 ee e2 5a  	vcvt.f64.f32	d5, s5
+    1678: df ed 19 0b  	vldr	d16, [pc, #100]         @ 0x16e0 <GetScreenInfo+0xe8>
+    167c: b6 ee 00 2b  	vmov.f64	d2, #5.000000e-01
+    1680: 35 ee 02 3b  	vadd.f64	d3, d5, d2
+    1684: bd ee c3 4b  	vcvt.s32.f64	s8, d3
+    1688: f8 ee c4 1b  	vcvt.f64.s32	d17, s8
+    168c: 61 ee a0 0b  	vmul.f64	d16, d17, d16
+    1690: fd ee e0 1b  	vcvt.s32.f64	s3, d16
+    1694: c4 ed 00 1a  	vstr	s3, [r4]
+    1698: 0f e0        	b	0x16ba <GetScreenInfo+0xc2> @ imm = #30
+    169a: 17 49        	ldr	r1, [pc, #92]           @ 0x16f8 <GetScreenInfo+0x100>
+    169c: 17 4b        	ldr	r3, [pc, #92]           @ 0x16fc <GetScreenInfo+0x104>
+    169e: 18 4a        	ldr	r2, [pc, #96]           @ 0x1700 <GetScreenInfo+0x108>
+    16a0: 79 44        	add	r1, pc
+    16a2: 7b 44        	add	r3, pc
+    16a4: 02 90        	str	r0, [sp, #8]
+    16a6: 00 93        	str	r3, [sp]
+    16a8: 7a 44        	add	r2, pc
+    16aa: 02 20        	movs	r0, #2
+    16ac: 01 92        	str	r2, [sp, #4]
+    16ae: 3b 23        	movs	r3, #59
+    16b0: 00 22        	movs	r2, #0
+    16b2: ff f7 22 ee  	blx	0x12f8 <.plt+0x14>      @ imm = #-956
+    16b6: 00 20        	movs	r0, #0
+    16b8: 10 e0        	b	0x16dc <GetScreenInfo+0xe4> @ imm = #32
+    16ba: 31 68        	ldr	r1, [r6]
+    16bc: 0b 07        	lsls	r3, r1, #28
+    16be: 0c d5        	bpl	0x16da <GetScreenInfo+0xe2> @ imm = #24
+    16c0: 10 49        	ldr	r1, [pc, #64]           @ 0x1704 <GetScreenInfo+0x10c>
+    16c2: 40 23        	movs	r3, #64
+    16c4: 10 4a        	ldr	r2, [pc, #64]           @ 0x1708 <GetScreenInfo+0x110>
+    16c6: 11 48        	ldr	r0, [pc, #68]           @ 0x170c <GetScreenInfo+0x114>
+    16c8: 79 44        	add	r1, pc
+    16ca: 7a 44        	add	r2, pc
+    16cc: 00 92        	str	r2, [sp]
+    16ce: 78 44        	add	r0, pc
+    16d0: 00 22        	movs	r2, #0
