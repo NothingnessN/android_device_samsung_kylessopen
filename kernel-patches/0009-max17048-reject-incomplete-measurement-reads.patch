@@ -1,0 +1,277 @@
+From: NothingnessN <106112568+NothingnessN@users.noreply.github.com>
+Subject: [PROPOSAL, NOT APPLIED] max17048: reject incomplete reads before conversion
+
+Require both I2C messages, preserve measurements on error, and keep signed
+errors out of RCOMP writes and probe initialization. Fault injection tested
+on extracted functions only; kernel build and handset validation pending.
+
+--- a/drivers/power/fuelgauge_max17048.c
++++ b/drivers/power/fuelgauge_max17048.c
+@@ -98,6 +98,9 @@
+ 	int chg_state;
+ 	bool is_wakelock_active;
+ 	struct sample_info sample;
++	/* Failed measurement reads leave the last sample unchanged. */
++	unsigned int vcell_read_errors;
++	unsigned int soc_read_errors;
+ };
+ 
+ static int is_max17048;
+@@ -176,6 +179,8 @@
+ 
+ 	mutex_unlock(&chip->mutex);
+ 
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
+ 	return i2c_buf[0];
+ }
+ 
+@@ -206,6 +211,8 @@
+ 
+ 	mutex_unlock(&chip->mutex);
+ 
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
+ 	return ((int)i2c_buf[0]<<8) | i2c_buf[1];
+ }
+ 
+@@ -251,14 +258,19 @@
+ 
+ 	for (i = 0x2; i < 0x1c; i += 2) {
+ 		data = max17048_read_word(client, i);
++		if (data < 0)
++			goto out;
+ 		snprintf(str + strnlen(str, 1024), 1024, "%04xh,", data);
+ 	}
+ 
+ 	data = max17048_read_word(client, 0xff);
++	if (data < 0)
++		goto out;
+ 	snprintf(str + strnlen(str, 1024), 1024, "%04xh,", data);
+ 
+ 	dev_info(&client->dev, "%s", str);
+ 
++out:
+ 	kfree(str);
+ }
+ 
+@@ -310,13 +322,19 @@
+ 	return average;
+ }
+ 
+-static void max17048_get_vcell(struct i2c_client *client)
++static int max17048_get_vcell(struct i2c_client *client)
+ {
+ 	struct max17048_chip *chip = i2c_get_clientdata(client);
+ 	u8 data[2];
+ 	int temp;
+ 
+ 	temp = max17048_read_word(client, max17048_VCELL_MSB);
++	if (temp < 0) {
++		chip->vcell_read_errors++;
++		pr_err_ratelimited("max17048 VCELL read failed: %d (total %u); retaining sample\n",
++			temp, chip->vcell_read_errors);
++		return temp;
++	}
+ 	data[1] = temp & 0xff;
+ 	data[0] = temp >> 8;
+ 
+@@ -326,13 +344,14 @@
+ 		chip->prevcell = chip->vcell;
+ 
+ 	chip->avgvcell = max17048_get_average_vcell(client);
+-}
+-
+-static void max17048_get_soc(struct i2c_client *client)
++	return 0;
++}
++
++static int max17048_get_soc(struct i2c_client *client)
+ {
+ 	struct max17048_chip *chip = i2c_get_clientdata(client);
+ 	u8 data[2];
+-	u16 temp;
++	int temp;
+ 
+ 	unsigned int soc, psoc, temp_soc, empty_soc, full_soc;
+ 	u64 psoc64 = 0;
+@@ -340,6 +359,12 @@
+ 	u32 divisor = 10000000;
+ 
+ 	temp = max17048_read_word(client, max17048_SOC_MSB);
++	if (temp < 0) {
++		chip->soc_read_errors++;
++		pr_err_ratelimited("max17048 SOC read failed: %d (total %u); retaining sample\n",
++			temp, chip->soc_read_errors);
++		return temp;
++	}
+ 	data[1] = temp & 0xff;
+ 	data[0] = temp >> 8;
+ 
+@@ -386,6 +411,7 @@
+ 
+ 	soc = min(soc, (uint) 100);
+ 	chip->soc = soc;
++	return 0;
+ }
+ 
+ static void max17048_get_version(struct i2c_client *client)
+@@ -396,17 +422,25 @@
+ 
+ 	if (is_max17048) {
+ 		temp = max17048_read_word(client, max17048_VER_MSB);
++		if (temp < 0)
++			return;
+ 		data[1] = temp & 0xff;
+ 		data[0] = temp >> 8;
+ 	} else  {
+-		data[0] = max17048_read_reg(client, max17048_VER_MSB);
+-		data[1] = max17048_read_reg(client, max17048_VER_LSB);
++		temp = max17048_read_reg(client, max17048_VER_MSB);
++		if (temp < 0)
++			return;
++		data[0] = temp;
++		temp = max17048_read_reg(client, max17048_VER_LSB);
++		if (temp < 0)
++			return;
++		data[1] = temp;
+ 	}
+ 	dev_info(&client->dev,
+ 		"max17048 Fuel-Gauge Ver %d%d\n", data[0], data[1]);
+ }
+ 
+-static u16 max17048_get_rcomp(struct i2c_client *client)
++static int max17048_get_rcomp(struct i2c_client *client)
+ {
+ 	u8 data[2];
+ 	int temp;
+@@ -414,11 +448,19 @@
+ 
+ if (is_max17048) {
+ 		temp = max17048_read_word(client, max17048_RCOMP_MSB);
++		if (temp < 0)
++			return temp;
+ 		data[1] = temp & 0xff;	/* RCOMP (0Ch) */
+ 		data[0] = temp >> 8;	/* Alert Threshold (0Dh) */
+ 	} else  {
+-		data[0] = max17048_read_reg(client, max17048_RCOMP_MSB);
+-		data[1] = max17048_read_reg(client, max17048_RCOMP_LSB);
++		temp = max17048_read_reg(client, max17048_RCOMP_MSB);
++		if (temp < 0)
++			return temp;
++		data[0] = temp;
++		temp = max17048_read_reg(client, max17048_RCOMP_LSB);
++		if (temp < 0)
++			return temp;
++		data[1] = temp;
+ 	}
+ 
+ 	ret = (u16)(data[0]<<8 | data[1]);
+@@ -492,11 +534,12 @@
+ static void max17048_work(struct work_struct *work)
+ {
+ 	struct max17048_chip *chip;
++	int soc_status;
+ 
+ 	chip = container_of(work, struct max17048_chip, work.work);
+ 
+ 	max17048_get_vcell(chip->client);
+-	max17048_get_soc(chip->client);
++	soc_status = max17048_get_soc(chip->client);
+ 
+ 	#if !defined(CONFIG_MACH_KYLE)
+ 	pr_info("%s : VCELL:%dmV, AVGVCELL:%dmV\n", __func__,
+@@ -516,7 +559,7 @@
+ 
+ 	max17048_dump_regs(chip->client);
+ 
+-	if ((chip->soc >= 5) && (chip->is_wakelock_active)) {
++	if (!soc_status && (chip->soc >= 5) && (chip->is_wakelock_active)) {
+ 		pr_info("%s : unlock lowbat_wake lock, charging\n", __func__);
+ 		chip->is_wakelock_active = false;
+ 		wake_unlock(&chip->lowbat_wake_lock);
+@@ -567,6 +610,7 @@
+ 	struct max17048_chip, battery);
+ 
+ 	int i = 0;
++	int ret;
+ 	const ptrdiff_t off = attr - sec_fg_attrs;
+ 
+ 	switch (off) {
+@@ -575,7 +619,10 @@
+ 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", chip->soc);
+ 		break;
+ 	case FG_READ_RCOMP:
+-		chip->rcomp = max17048_get_rcomp(chip->client);
++		ret = max17048_get_rcomp(chip->client);
++		if (ret < 0)
++			return ret;
++		chip->rcomp = ret;
+ 		i += scnprintf(buf + i, PAGE_SIZE - i, "0x%04x\n",
+ chip->rcomp);
+ 		break;
+@@ -640,15 +687,17 @@
+ 	struct max17048_chip *chip = max_chip;
+ 
+ 	u8 data[2];
+-	u16 ret = 0;
++	int ret;
+ 
+ 	pr_info("[ALERT] %s\n", __func__);
+ 
+ 	wake_lock(&chip->lowbat_wake_lock);
+ 	chip->is_wakelock_active = true;
+ 
+-	max17048_get_soc(chip->client);
+-	max17048_get_vcell(chip->client);
++	/* Do not make low-battery decisions using stale measurements. */
++	if (max17048_get_soc(chip->client) < 0 ||
++		max17048_get_vcell(chip->client) < 0)
++		goto clear_alert;
+ 	max17048_get_rcomp(chip->client);
+ 
+ 	pr_info("[ALERT] vcell(%d), soc(%d)\n", chip->vcell, chip->soc);
+@@ -670,7 +719,10 @@
+ 	}
+ 
+ 	/* clear ALRT bit, rewrite low batt thrshld */
++clear_alert:
+ 	ret = max17048_get_rcomp(chip->client);
++	if (ret < 0)
++		return IRQ_HANDLED;
+ 	ret = ((ret & 0xff00) | 0x1c);
+ 	max17048_set_rcomp(chip->client, ret);
+ 	max17048_get_rcomp(chip->client);
+@@ -884,7 +936,10 @@
+ 	check_using_max17048();
+ 
+ 	max17048_get_version(client);
+-	chip->rcomp = max17048_get_rcomp(client);
++	ret = max17048_get_rcomp(client);
++	if (ret < 0)
++		goto err_psy_register;
++	chip->rcomp = ret;
+ 
+ 	if (chip->pdata->check_batt_type)
+ 		chip->batt_type = chip->pdata->check_batt_type();
+@@ -903,9 +958,19 @@
+ 	chip->rcomp = chip->pdata->rcomp_value;
+ 	chip->new_rcomp = chip->pdata->rcomp_value;
+ 	max17048_set_rcomp(client, chip->new_rcomp);
+-	chip->rcomp = max17048_get_rcomp(client);
++	ret = max17048_get_rcomp(client);
++	if (ret < 0)
++		goto err_psy_register;
++	chip->rcomp = ret;
+ 
+ 	chip->battery.name		= "battery";
++	/* Never publish zero-initialized measurements as a valid first sample. */
++	ret = max17048_get_soc(client);
++	if (ret < 0)
++		goto err_psy_register;
++	ret = max17048_get_vcell(client);
++	if (ret < 0)
++		goto err_psy_register;
+ 	chip->battery.type		= POWER_SUPPLY_TYPE_BATTERY;
+ 	chip->battery.get_property	= max17048_get_property;
+ 	chip->battery.set_property	= max17048_set_property;

@@ -111,3 +111,28 @@ Apply from the root of the kernel tree:
     git apply /path/to/0007-ath6kl-Disable-HTC-receive-bundling.patch
 
 Then rebuild `ath6kl_sdio.ko` (and repackage only the module).
+
+## 0009 — MAX17048 read-error proposal (NOT APPLIED)
+
+[`0009-max17048-reject-incomplete-measurement-reads.patch`](kernel-patches/0009-max17048-reject-incomplete-measurement-reads.patch)
+is a separate proposal, **SADECE KAYNAKTA**. Neither kernel tree was modified.
+It requires `i2c_transfer(..., 2) == 2`, preserves negative errors through
+RCOMP consumers, and prevents failed SOC/VCELL reads from changing cached
+measurements or the voltage average. Failed reads increment separate counters
+and emit rate-limited diagnostics. Probe requires valid initial measurements;
+the alert handler avoids low-battery decisions based on failed reads.
+
+Validation: `git apply --check` against the build kernel passed. The actual
+read/conversion functions extracted from the proposed source passed host
+ASan/UBSan tests with negative errors, zero/one-message transfers and successful
+transfers. This is not a kernel compile or a hardware I2C fault test.
+
+Risks requiring owner review before application: a transient error during probe
+now fails fuel-gauge registration; later failures retain stale measurements,
+whose age is not exposed through power_supply. The driver has pre-existing
+concurrent readers, and the counters are diagnostic rather than atomic totals.
+The low-battery wakelock remains held if alert-time measurement/RCOMP fails,
+pending a later valid worker sample; repeated I2C failures can prevent suspend.
+Caller handling of registration failure and long outages needs handset review.
+This does not establish the cause of the reported percentage jump. Battery
+model, SOC scaling, RCOMP constants, protected touch/OC/config choices are unchanged.
