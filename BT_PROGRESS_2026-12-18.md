@@ -20,8 +20,25 @@ now reconstructs all four reviewed files from pinned HEAD plus patches outside
 `/srv`. Other audited projects and patch-equality exceptions are listed in
 VALIDATION; no live changes were reverted. Protected kernel hashes match.
 
-Next physical step: QCY music playback for 30 seconds. Capture full HCI/audio
-and thread data, then restore snoop logging. Redmi and suitable SIM-free SCO
-tests follow separately. One corrective iteration remains; park unresolved
-issues if it fails. No address provisioning, native BT crash claim, kernel
-change, target build, device flash/reboot, or unrelated USB/boot/widget work.
+The owner completed active QCY playback and heard no sound. The private
+`bt-v4-review-20261218/playback/` capture verifies an active, unmuted A2DP music
+route at volume 15/15. Its 4,584 SBC frames decode without errors to nonzero
+PCM: 44.1-kHz joint stereo, bitpool 43, **272.9 kbit/s**. The configured
+115200-baud UART has only **83.8 kbit/s** ideal data capacity before BCSP
+overhead; observed outgoing HCI ACL is **31.5 kbit/s**. This verifies a capacity
+mismatch, while the claim that it explains all silence is provisional.
+Bluetooth CPU was 10.76% in the bounded playback sample. The new crash buffer
+was empty. Full snoop/USB were active; this is not a battery measurement.
+
+Snoop restoration through injected Settings touches failed: secure setting is
+still **1**, not restored to original null. Next physical step: owner turns
+off only “Bluetooth HCI araştırmayı etkinleştir” in Developer options and
+reports completion. Agent then restores original null and verifies logging
+stopped. Do not substitute a Bluetooth restart or root/ADB setting change.
+
+One corrective iteration remains, not yet built or installed. It must address
+transport capacity; routing alone cannot carry this SBC bitrate. Prepare one
+justified bounded RAM-only transport trial with current-vendor rollback, or
+park audio if none can be justified within the budget. Redmi/SCO remain open.
+No address provisioning, kernel change, target build, device flash/reboot, or
+unrelated USB/boot/widget work occurred.

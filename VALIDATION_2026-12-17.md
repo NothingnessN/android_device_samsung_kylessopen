@@ -2038,3 +2038,71 @@ Redmi/audio issues, mark those issues **parked**, retaining the working
 discovery/QCY baseline and the explicit evidence/open questions. No additional
 experimental build, baud change, kernel edit or address provisioning is
 authorized by this handoff.
+
+### QCY active-playback capture: confirmed transport capacity mismatch
+
+The owner left music playing and again reported no audible QCY output.
+Concurrent profile/audio/HCI snapshots are retained in the private evidence
+subdirectory `bt-v4-review-20261218/playback/`. No install, reboot, Bluetooth
+restart, kernel change or address operation occurred.
+
+This capture establishes the active host route: AudioPolicy music refCount is
+1 on output 14, device `0x80` (A2DP), muteCount 0 and music volume index 15/15.
+AudioFlinger's A2DP mixer is not in standby and has one active music track.
+The primary output has no active music reference. This rules out “no active
+A2DP route” in these snapshots; it does not establish the acoustic output.
+
+The full HCI file has 569,210 bytes and complete record boundaries. Outgoing
+ACL reassembly yields **764 complete RTP/SBC media packets**, each with six
+99-byte SBC frames: 44.1 kHz, 16 blocks, 8 subbands, joint stereo, bitpool 43.
+That encoding needs **272,868.75 bit/s** before RTP/L2CAP/HCI/BCSP overhead.
+All 4,584 frames have valid parsed lengths; the private concatenated SBC
+decodes with ffmpeg exit 0 and no decoder errors. Decoded PCM has 1,152,137
+nonzero samples out of 1,173,504, RMS 8,484 on a signed-16-bit scale. Thus the
+captured encoded stream is not digital silence. Neither compressed music nor
+decoded samples were added to Git; the private SBC derivative is under
+`~/kylessopen-artifacts/bt-classic-v4/playback-analysis/`.
+
+The configured vendor transport remains **115200 baud**, eight data bits with
+parity, one start and one stop bit. Even its ideal byte-stream ceiling is
+`115200 * 8 / 11 = 83,781.82 bit/s`, before BCSP overhead and acknowledgements.
+The captured outgoing HCI ACL rate is only **31,446 bit/s** over the final
+60 seconds (772 fragments), and **31,526 bit/s** over the final 30 seconds
+(387 fragments). Those windows contain the same respective counts of Number
+Of Completed Packets events; this is controller HCI flow-control evidence,
+not proof of reception or playback by the headset.
+
+This is a **verified capacity mismatch**: the selected SBC stream cannot be
+carried in real time over the configured UART, even if software scheduling
+were perfect. It is a strong explanation for sink starvation, but does not
+prove it is the only contributor to complete silence. The preceding
+underflow/congestion messages belong to the earlier capture; this new retained
+log contains no such messages and must not be represented as independently
+reproducing them. Bluetooth CPU was 10.76% over 855 ticks in the bounded
+playback sample (media_worker 5.15%, hci_thread 3.86%). Full snoop and USB were
+active, so these are diagnostic-load figures, not power measurements.
+
+| Before → after | Label | Evidence file | Rollback |
+| --- | --- | --- | --- |
+| Only idle audio dumps → active A2DP music route, unmuted, volume 15/15, one active track | **DOĞRULANDI** | `playback/audio.txt`, `playback/audio-policy.txt`, `playback/audio-flinger.txt` | No route/volume/effect setting changed |
+| Silent encoded input possible → 4,584 SBC frames decode without error to predominantly nonzero PCM | **DOĞRULANDI** | `playback/sbc-metadata.json`, `playback/playback-metadata.json`, `playback/sbc-decode-errors.txt` | Private analysis only |
+| UART throughput candidate → SBC needs 272.9 kbit/s versus 83.8 kbit/s ideal UART ceiling and 31.5 kbit/s observed ACL throughput | **DOĞRULANDI** (capacity mismatch); **GEÇİCİ DOĞRULANDI** (explanation of all silence) | `playback/transport-rates.json`, `playback/playback-metadata.json`, `playback/hci-after.btsnoop`; vendor configure_uart source | No transport change installed |
+| Playback CPU unknown → Bluetooth 10.76%, no new crash-buffer entries | **GEÇİCİ DOĞRULANDI** | `playback/cpu-before.txt`, `playback/cpu-after.txt`, `playback/crash.txt` | Diagnostic capture only |
+| Snoop restoration planned → Settings input attempts did not change secure value 1; logging remains enabled | **DOĞRULANDI** (pending restoration) | `playback/snoop-ui-check.xml`, `playback/snoop-disable-result.txt` | Owner must turn off only the HCI snoop switch; then agent restores original null and verifies the file stops growing |
+
+The UI restoration attempts did not succeed. Do **not** describe snoop as
+disabled or the original secure `null` as restored: the observed value remains
+`1`. A media-pause command also did not establish playback stopped in the
+following snapshot. The next owner action is solely to turn off the named HCI
+snoop switch and report completion. No developer master switch, ADB/root
+setting, authorization control, service or Bluetooth toggle should be used.
+
+One corrective iteration is still available and has not been consumed by this
+capture. Any future audio iteration must address the demonstrated transport
+capacity constraint; a routing-only change cannot overcome it. The earlier
+failed 3-Mbaud path is historical evidence, not justification to claim a new
+baud profile works. After snoop restoration, select and prepare at most one
+bounded, RAM-only transport trial with current-vendor rollback, or explicitly
+park audio if no justified trial can be prepared within the remaining budget.
+Redmi confirmation latency and bidirectional SCO audio remain separate open
+issues. Address provisioning remains out of scope because QCY pairing works.
