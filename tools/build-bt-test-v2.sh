@@ -7,7 +7,7 @@ task_source="$task_repo/device/samsung/kylessopen/libbt-vendor/bt_hardware.c"
 task_built=/srv/android/cm13/out/target/product/kylessopen/system/lib/libbt-vendor.so
 task_source_copy="$task_artifacts/build/v3/bt_hardware.c"
 task_source_hash="$task_artifacts/build/v3/SOURCE-SHA256"
-task_expected_source=5c13e0f317d18648e599004489400f4d58ebb942265bcf58dc951c263a989f64
+task_expected_source=98f792846c88c76226ed9e14d2d22c920f08066e96941b7231feabb1378cd6ec
 mkdir -p "$task_artifacts/build/v3" "$task_artifacts/artifacts"
 [ -f "$task_source" ] || { echo "ERROR: missing BT source: $task_source" >&2; exit 1; }
 [ -d /srv/android/cm13/out ] || {

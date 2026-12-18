@@ -225,12 +225,18 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
                             received.channel, n, n ? p[0] : 0);
                 }
             }
+            uint16 reply_type = n >= 5 ? (uint16)(p[3] | (p[4] << 8)) : 0xffff;
+            bool type_ok = reply_type == (uint16)(command + 1) ||
+                    (command == 0x0002 && reply_type == 0x0001);
             if (received.channel == 5 && n >= 13 && p[0] == 0xff &&
                     p[1] == n - 2 && p[2] == 0xc2 &&
-                    (p[3] | (p[4] << 8)) == command + 1 &&
+                    type_ok &&
                     (p[5] | (p[6] << 8)) * 2 == n - 3 &&
                     (p[7] | (p[8] << 8)) == sequence &&
                     (p[9] | (p[10] << 8)) == varid) {
+                if (reply_type != (uint16)(command + 1))
+                    ALOGW("BCCMD SET response uses CSR type=0x%04x; accepting status/sequence match",
+                            reply_type);
                 replied = true;
                 reply_status = p[11] | (p[12] << 8);
             }

@@ -1659,3 +1659,17 @@ was moved to `bt-fix/build/v3/`. The helper now binds the exact regular file
 source hash before Docker, and fails clearly when the source, output directory,
 or original backup is absent. No build or device action occurred in the failed
 invocation.
+
+### 2026-12-18 BT discovery finding and source correction
+
+The read-only discovery capture narrowed the immediate failure. The diagnostic
+library established BCSP, sent HCI inquiry successfully (`command status=0x00`),
+and received inquiry complete (`status=0x00`), but no inquiry-result event
+arrived in three cycles. Its first PS request returned a CSR BCCMD header with
+`varid=0x7003`, `status=0x0000`, matching sequence, and response `type=0x0001`.
+The loader expected only `type=0x0003`, timed out, and fell back to defaults
+after zero keys. The source correction accepts the observed CSR response type
+for the PS SET path while retaining channel, header, length, sequence, varid,
+acknowledgement, and status checks. The source hash guard was updated for this
+reviewed change. A new library build and physical test are required; no device
+write, reboot, or flash was performed during capture.
