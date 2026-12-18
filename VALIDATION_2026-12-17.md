@@ -1506,3 +1506,94 @@ patch is `/tmp/opencode/bt-fix/v2/bt_hardware.c.patch`.
 | BT enabled without discovery → experimental PS package prevents enable because startup expires before fallback | **DOĞRULANDI** (regression sequence); 3 Mbaud failure cause unresolved | User report, installed hashes, repeated log timelines, 8 s source timer | Existing no-BDADDR or v2 rollback restores `e966c250...` and deletes PSR |
 | Per-byte sleeps and late fallback → immediate polling, shared deadlines, 115200-only PS profile and stricter reply matching | **SADECE KAYNAKTA**; physical enable/discovery **TEST EDİLMEDİ** | Source diff; host simulated-controller tests with ASan/UBSan pass | Same original-library rollback; no persistent controller write |
 | Earlier ZIP generation accepts only old fixed build → v2 user build script verifies backup and packages only new ARM32 marker/hash | **DOĞRULANDI** (script/static/package checks); Docker build **TEST EDİLMEDİ** | Shell syntax, rollback integrity, packager rejection of old e2d10cdf artifact | Retain original backup; install artifact generated only after user build |
+
+## 2026-12-18: v2 enables Bluetooth through fallback; discovery still empty
+
+The user built and installed v2: library SHA-256
+`a4e86d849cce2c7696dbd29519f864ea266aff52881a3115ecd108882bc481ff`,
+install ZIP `f5cbae7d...`, PSR `0f1c4f89...`. Read-only ADB independently
+confirmed the installed library and PSR hashes. The user reports the nearby
+headset and other phone remain undiscovered. No build, toggle, scan, flash,
+reboot, setting change or address operation was performed by the agent.
+
+The current boot's log gives a more specific result than "PS loading fixed":
+
+- 02:28:57.285: initial BCSP link established.
+- 02:28:57.636: first PS key `0x0017` times out after 352 ms; loader aborts
+  after **zero confirmed keys**, then powers the controller off/on.
+- 02:28:58.708: default link established, serial ready after 1577 ms.
+- 02:29:02.019: adapter reaches ON (state 12).
+
+Thus v2 fixes the observed enable regression on this boot via the bounded
+fallback; it does **not** establish that the PS configuration was applied or
+that its 115200 post-reset path works. Whether the initial PS timeout is
+caused by no wire reply, ACK behavior or the stricter response matching is
+unknown: v2 did not log rejected response headers. The earlier mocked host
+tests validate programmed invariants, not the CSR controller's real response
+layout. Do not infer that PS omission is ruled out as the discovery cause.
+
+`dumpsys bluetooth_manager` includes a base64/zlib CM13 version-1
+`BTSNOOP_LOG_SUMMARY` even with file snooping disabled. We decoded the
+already-captured dump locally without enabling logging or restarting BT.
+CM13's dump routine consumes its memory ring while compressing it; retain
+the private dump for replay rather than repeatedly dumping. Source reference:
+`btif_debug_btsnoop.c` and `btif_debug_btsnoop.h`. Though the delta field is
+named `_ms`, `btif_debug_ts()` actually returns microseconds.
+
+The capture contains five HCI Inquiry (`0x0401`) commands, each accepted with
+Command Status `0x00`, followed about 12.79–12.80 s later by Inquiry Complete
+`0x00`. There are **zero** Inquiry Result (`0x02`), Inquiry Result with RSSI
+(`0x22`) or Extended Inquiry Result (`0x2f`) events in that capture. Therefore
+discovery commands reach the controller and complete; the captured host-side
+HCI stream has no device results to display. This does not prove that the RF
+receiver works or that peers were discoverable during those exact intervals.
+
+A separate initialization anomaly is confirmed: HCI Set Event Mask (`0x0c01`)
+returns `0x12` (Invalid HCI Command Parameters). The requested mask includes
+the Inquiry Complete and Inquiry Result bits. This is an unresolved
+compatibility lead; no causal claim or mask rewrite is made in this step.
+
+Private artifacts are in `~/ky-evidence/bt-v2-discovery-20261218/`.
+`tools/bt-hci-summary.py` decodes a saved dump and emits only whitelisted
+command/event metadata, status and counts. It never prints names, addresses,
+link keys or raw payloads. Its metadata/redaction and malformed-input checks
+passed on host fixtures; the real capture decodes to 5 inquiries, 5 completes,
+58 Command Completes, 7 Command Status events and no result events.
+
+**v3 diagnostic source prepared, not a claimed discovery fix.**
+`bt_hardware.c` now logs at most three reply headers per BCCMD transaction,
+including channel, byte/word lengths, response type, sequence, varid, status
+and ACK state, plus a timeout summary. Only fixed header fields are logged;
+no PS values or address bytes. Existing strict validation, protected-key
+filtering, 115200 behavior, time budgets and recovery are unchanged. Discovery
+control logs report Inquiry acceptance/completion/result counts and Set Event
+Mask status without device identities. The inaccurate bridge comment saying
+all CSR vendor commands use channel 2 was corrected: this loader uses the
+BlueZ-style HCI `0xfc00/C2` tunnel over channel 5.
+
+ASan/UBSan host protocol/deadline regression tests still pass. Shell syntax
+checks pass, and the packager rejects v2 even when its expected hash matches.
+No target build ran. The next user-run command is:
+
+```bash
+bash /home/nothingnessn/kylessopen-cm13/tools/build-bt-test-v3.sh
+```
+
+It reuses the read-only-source/out-writable Docker helper and packages only a
+library containing the v3 diagnostic marker. After the user build, output is
+`/tmp/opencode/bt-fix/artifacts/kylessopen-libbt-vendor-v3-diagnostic-install.zip`.
+The PS profile remains the same 74-key derivative `0f1c4f89...`. The v3
+rollback is already available at the same directory as
+`kylessopen-libbt-vendor-v3-diagnostic-rollback.zip`, hash `707397e6...`,
+restoring exact original `e966c250...` and deleting PSR. No old original backup
+is overwritten, and no /srv source is modified. Once the user installs v3 and
+attempts BT enable/discovery, inspect its header diagnostics before changing
+wire validation or RF settings. Runtime fix remains **TEST EDİLMEDİ**.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| v1 BT cannot enable → v2 serial ready in 1577 ms and adapter ON through fallback | **DOĞRULANDI** (this boot) | Installed a4e86d84 hash, device log 02:28:57–02:29:02 | Original-library rollback removes PSR |
+| PS presumed applied → first key times out; zero confirmed keys, defaults used | **DOĞRULANDI** (loader path); real reply mismatch cause unresolved | `PS load aborted after 0 keys (352 ms)` | No persistent controller writes; rollback restores original library |
+| Discovery empty in UI → five accepted/completed HCI inquiries, zero result events | **DOĞRULANDI** (capture); RF/PS root cause **TEST EDİLMEDİ** | Private CM13 HCI memory summary; sanitized metadata decoder | Analysis only, no device change |
+| Event-mask setup assumed compatible → controller rejects it with status 0x12 | **DOĞRULANDI** (status); effect on discovery **TEST EDİLMEDİ** | HCI Command Complete opcode 0x0c01 | No mask change made |
+| PS timeout lacks protocol context → bounded header/ACK diagnostics in v3 | **SADECE KAYNAKTA**; target build/result **TEST EDİLMEDİ** | bt_hardware.c; ASan/UBSan host tests; v3 build/package helper | Original-library rollback, hash 707397e6... |

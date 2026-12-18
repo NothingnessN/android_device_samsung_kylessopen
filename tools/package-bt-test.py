@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the v2 BT build with the 115200/no-flow PS profile.
+"""Package the v3 diagnostic BT build with the 115200/no-flow PS profile.
 
 Run on the host; reads /srv and writes only /tmp/opencode/bt-fix/artifacts.
 The original PSR is retained unchanged. Neither PSR nor binaries belong in git.
@@ -70,8 +70,8 @@ def package(name, payload, updater):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--library', type=Path, help='User-built v2 library; omit for rollback only')
-    parser.add_argument('--sha256', help='Expected SHA-256 of the user-built v2 library')
+    parser.add_argument('--library', type=Path, help='User-built v3 library; omit for rollback only')
+    parser.add_argument('--sha256', help='Expected SHA-256 of the user-built v3 library')
     args = parser.parse_args()
     if bool(args.library) != bool(args.sha256):
         parser.error('--library and --sha256 must be provided together')
@@ -79,8 +79,8 @@ def main():
     if args.library:
         built = checked(args.library, args.sha256)
         if (built[:5] != b'\x7fELF\x01' or built[18:20] != b'\x28\x00' or
-                b'PS load complete; BCSP link established at 115200/no-flow' not in built):
-            raise ValueError('Expected v2 ARM32 library with the 115200/no-flow marker')
+                b'CSR diagnostic v3: bounded PS loader, protected keys, 115200/no-flow' not in built):
+            raise ValueError('Expected v3 ARM32 library with the diagnostic marker')
     original = checked(BASE / 'backup/libbt-vendor.so.orig',
                        'e966c250a3729d9a867e0308c58f8fe8f9406ac5df2e46d3e69569f51edf7556')
     reference = checked(OUT / PSR,
@@ -111,12 +111,12 @@ def main():
     derivative.write_bytes(filtered)
     outputs = []
     if built is not None:
-        outputs.append(package('kylessopen-libbt-vendor-v2-115200-install.zip',
+        outputs.append(package('kylessopen-libbt-vendor-v3-diagnostic-install.zip',
                                {LIB: built, PSR: filtered, SCRIPT: script()}, updater))
-    rollback = package('kylessopen-libbt-vendor-v2-115200-rollback.zip',
+    rollback = package('kylessopen-libbt-vendor-v3-diagnostic-rollback.zip',
                        {LIB: original, SCRIPT: script(rollback=True)}, updater)
     outputs += [rollback, derivative]
-    manifest = OUT / 'SHA256SUMS-v2-115200'
+    manifest = OUT / 'SHA256SUMS-v3-diagnostic'
     manifest.write_text(''.join(f'{digest(p.read_bytes())}  {p.name}\n' for p in outputs))
     print(manifest.read_text(), end='')
 

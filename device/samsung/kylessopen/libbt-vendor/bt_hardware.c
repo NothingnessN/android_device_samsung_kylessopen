@@ -197,6 +197,7 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
     bool sent = false;
     bool replied = false;
     uint16 reply_status = 0;
+    unsigned reply_count = 0;
     int64_t deadline = deadline_after(timeout_ms);
     while (now_ms() < deadline) {
         uint8 activity;
@@ -209,6 +210,21 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
         if (activity & UBCSP_PACKET_RECEIVED) {
             uint8 *p = received.payload;
             uint16 n = received.length;
+            /* Header fields only: never print PS data, addresses or names.
+             * v2 timed out at its first key without showing which field
+             * differed from the strict validator. Bound noise per command. */
+            if (reply_count++ < 3) {
+                if (n >= 13 && p[0] == 0xff && p[2] == 0xc2) {
+                    ALOGI("BCCMD reply header: ch=%u n=%u plen=%u type=0x%04x words=%u seq=%u varid=0x%04x status=0x%04x; expected type=0x%04x seq=%u varid=0x%04x ack=%u",
+                            received.channel, n, p[1], p[3] | (p[4] << 8),
+                            p[5] | (p[6] << 8), p[7] | (p[8] << 8),
+                            p[9] | (p[10] << 8), p[11] | (p[12] << 8),
+                            command + 1, sequence, varid, sent);
+                } else {
+                    ALOGI("BCCMD other packet: ch=%u n=%u first=0x%02x",
+                            received.channel, n, n ? p[0] : 0);
+                }
+            }
             if (received.channel == 5 && n >= 13 && p[0] == 0xff &&
                     p[1] == n - 2 && p[2] == 0xc2 &&
                     (p[3] | (p[4] << 8)) == command + 1 &&
@@ -229,6 +245,8 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
         /* Zero means poll immediately: ubcsp emits one byte per call. */
         if (delay > 0 && !available) usleep((useconds_t)delay * 100);
     }
+    ALOGE("BCCMD timeout: varid=0x%04x seq=%u ack=%u matched=%u packets=%u",
+            varid, sequence, sent, replied, reply_count);
     return -ETIMEDOUT;
 }
 
@@ -418,6 +436,21 @@ static void *bridge(void *unused)
         if (delay < 0) break;
         if (activity & UBCSP_PACKET_SENT) busy = false;
         if (activity & UBCSP_PACKET_RECEIVED) {
+            /* Log discovery control only; inquiry-result addresses stay private. */
+            if (received.channel == 5 && received.length >= 2) {
+                const uint8 *p = received.payload;
+                if (p[0] == 0x01 && received.length >= 3)
+                    ALOGI("HCI inquiry complete: status=0x%02x", p[2]);
+                else if ((p[0] == 0x02 || p[0] == 0x22 || p[0] == 0x2f) &&
+                        received.length >= 3)
+                    ALOGI("HCI inquiry results: event=0x%02x count=%u", p[0], p[2]);
+                else if (p[0] == 0x0f && received.length >= 6 &&
+                        p[4] == 0x01 && p[5] == 0x04)
+                    ALOGI("HCI inquiry command status=0x%02x", p[2]);
+                else if (p[0] == 0x0e && received.length >= 6 &&
+                        p[3] == 0x01 && p[4] == 0x0c)
+                    ALOGI("HCI set event mask status=0x%02x", p[5]);
+            }
             rx[0] = received.channel == 5 ? 4 : received.channel == 6 ? 2 :
                     received.channel == 7 ? 3 : 0;
             if (rx[0] && !send_all(pair[1], rx, received.length + 1)) break;
@@ -440,8 +473,8 @@ static void *bridge(void *unused)
         need = tx[0] == 2 ? 5 + tx[3] + (tx[4] << 8) : 4 + tx[3];
         if (need > sizeof(tx)) break;
         if (have < need) continue;
-        // CSR uses BCSP channel 2 for vendor commands. Reject Bluedroid's
-        // HCI vendor extensions (including QLOG and LE capability queries).
+        // Reject Bluedroid's Qualcomm vendor extensions. Our CSR loader uses
+        // its own 0xfc00/C2 BCCMD tunnel before this HCI bridge is exposed.
         if (tx[0] == 1 && (tx[2] & 0xfc) == 0xfc) {
             const uint8 unsupported[] = {4, 0x0e, 4, 1, tx[1], tx[2], 1};
             if (!send_all(pair[1], unsupported, sizeof(unsupported))) break;
@@ -481,6 +514,7 @@ int bt_hardware_serial(bool enable)
     if (running) return pair[0];
     int64_t started = now_ms();
     io_deadline = started + SERIAL_BUDGET_MS;
+    ALOGI("CSR diagnostic v3: bounded PS loader, protected keys, 115200/no-flow");
     uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (uart < 0 || configure_uart(B115200, false, false)) goto fail;
     if (!link_establish()) goto fail;
