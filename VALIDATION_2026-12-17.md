@@ -2322,3 +2322,62 @@ obsolete PID 2208, absent on the device, so it provides no Bluetooth CPU
 measurement. Playback was left paused after capture. No device setting,
 service, binary, kernel or address was changed; raw logs and address-bearing
 captures remain outside Git.
+
+## 2026-12-18: post-install USB MTP and app-widget verification
+
+The owner installed the corrected USB boot ZIP and widget ZIP, booted Android,
+and reports that selecting **File transfer (MTP)** from the USB notification
+now actually changes USB mode. This is **DOĞRULANDI (owner-reported device
+test)** for the four legacy init actions and is the first functional runtime
+confirmation of the ramdisk fix. Computer-side MTP enumeration and file-copy
+success remain unconfirmed.
+
+Four later read-only ADB samples observed the regular ADB configuration:
+`persist.sys.usb.config=adb`, `sys.usb.config=adb`, `sys.usb.state=adb`,
+`/sys/class/android_usb/android0/functions=adb`, `enable=1`, gadget state
+`CONFIGURED`, and `sys.usb.configfs=0`. This state was stable across the sample
+interval, but it is not an MTP-selected snapshot. MTP persistence after an idle
+period, replug, or reboot is therefore **TEST EDİLMEDİ**. No USB property or
+gadget attribute was changed by the agent.
+
+App-widget verification is **DOĞRULANDI**: the installed permission XML matches
+the packaged source; `pm list features` reports `android.software.app_widgets`;
+and `service list` reports the `appwidget` Binder service. Physical addition of
+a widget to the launcher remains **TEST EDİLMEDİ**.
+
+The current crash buffer was empty. A bounded recent events-buffer scan found no
+non-Bluetooth crash/ANR/fatal events. Dropbox crash-entry timestamp lists match
+the pre-install watch exactly; there are no new Settings, Trebuchet, Browser, or
+system-server crash records. Android shell access to `/data/tombstones` returns
+`Permission denied`, so direct tombstone enumeration could not be completed.
+Accessible crash evidence is **GEÇİCİ DOĞRULANDI** as clean; Bluetooth aborts
+remain out of scope. Summary-only evidence is kept outside Git under
+`~/kylessopen-artifacts/usb-mtp-postinstall-20261218/`.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| MTP trigger path untested → owner selects File transfer and reports real USB mode change | **DOĞRULANDI** (owner-reported) | `USB_LEGACY_VALIDATION.md`; four source triggers in `ramdisk/init.kylessopen.rc` | Corrected boot rollback ZIP `1694424b…`; TWRP Boot backup |
+| MTP-selected state unobserved → four live ADB samples show stable ADB-only `config/state/functions`, `enable=1`, `CONFIGURED` | **DOĞRULANDI** (current ADB mode); MTP persistence **TEST EDİLMEDİ** | `usb-readonly-summary.json` | No runtime change |
+| Widget feature/service absent → installed XML, PackageManager feature and appwidget Binder service present | **DOĞRULANDI** | `widget-runtime-summary.json` | Widget rollback ZIP `41aa92fc…` |
+| Prior Dropbox/crash state → no new accessible non-Bluetooth crash record; direct tombstone list denied | **GEÇİCİ DOĞRULANDI** | `crash-check-summary.json`; prior `settings-watch-20261218` | No crash-related change |
+| Long-connected ADB stall not source-attributed → owner reports cable replug recovery; source candidates reviewed, cause unknown | **GEÇİCİ DOĞRULANDI** (symptom report); root cause **TEST EDİLMEDİ** | `android.c`, `msm72k_udc.c`, `UsbDeviceManager.java`, owner report | No change; collect failure-time host/device logs |
+
+### Separate ADB long-connection stall
+
+The owner reports that ADB commands eventually stop responding while the phone
+remains connected to the PC and recover after unplug/replug. This is tracked as
+a separate intermittent ADB USB-transport/gadget-resume bug, **GEÇİCİ
+DOĞRULANDI (owner report)**, not as an MTP init-trigger failure. It did not
+recur in the current bounded read-only ADB session, which returned normally.
+
+Source-only review shows `UsbDeviceManager.setUsbConfig()` transitions through
+`none` and waits up to one second for `sys.usb.state`; `android_usb` function
+changes disconnect/reconfigure/reconnect the gadget. In the UDC driver,
+`STS_SLI` marks the link suspended and calls the gadget suspend callback;
+`STS_PCI` restores configured state, takes the USB wake lock, and calls resume.
+These establish plausible USB function-transition, UDC/PHY suspend-resume, and
+stale adbd-transport paths, but do not identify the cause. No failure-time host
+trace or correlated device log is available; all root-cause hypotheses remain
+**TEST EDİLMEDİ**. Capture host transport state together with device USB/kernel
+and adbd logs immediately before and after a future stall. No kernel, service,
+property, or boot change was made.

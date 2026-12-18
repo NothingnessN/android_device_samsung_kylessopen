@@ -1,4 +1,4 @@
-# Legacy USB mode switching: prepared, not installed
+# Legacy USB mode switching: post-install validation
 
 The accessory-feature XML starts UsbService but does not implement MTP/PTP
 gadget configuration. On this device `sys.usb.configfs=0`. The installed
@@ -15,54 +15,44 @@ the legacy gadget function, enable the gadget, start adbd for ADB variants,
 and acknowledge `sys.usb.state` as the existing platform actions do.
 
 The ramdisk change is committed as `f38a8ba`. A boot image was repacked from the
-captured 12 MiB boot partition without changing the kernel. The prepared
-install and rollback ZIPs passed independent integrity and script review, but
-neither has been installed. Init's property acknowledgement does not prove USB
-enumeration or a working MTP session. A standalone system-file ZIP does not
-replace the boot ramdisk actions; no init.d polling workaround was prepared.
+captured 12 MiB boot partition without changing the kernel. The owner reports
+installing the corrected boot ZIP and widget ZIP in TWRP, booting Android, then
+selecting **File transfer (MTP)** from the USB notification and observing a
+real mode change. This is **DOĞRULANDI (owner-reported device test)** for the
+legacy init-trigger path; the report does not by itself prove host-side file
+enumeration or copying. The corrected boot ZIP hash is recorded below. No
+init.d polling workaround was prepared.
 
 The separate widget package supplies
-`android.software.app_widgets.xml`, which is copied by `device.mk`. The source
-rule parses with GNU make and has no duplicate destination. The current ROM has
-no app-widgets feature or service; the standalone widget install ZIP and its
-delete-only rollback ZIP are prepared but not installed.
+`android.software.app_widgets.xml`, which is copied by `device.mk`. Live
+read-only ADB confirms the file matches the source, PackageManager reports
+`android.software.app_widgets`, and Binder `service list` contains
+`appwidget: IAppWidgetService`: **DOĞRULANDI**. A physical home-screen widget
+addition has not been reported and remains **TEST EDİLMEDİ**.
 
 Mass storage is deliberately not added: the kernel supports the function,
 but there are no mode triggers or validated LUN export/unmount flow in this
 product. Internal storage is emulated, and the SD card is currently mounted
 by vold. A gadget trigger alone is insufficient for a working storage export.
 
-Before installation, the owner should use TWRP **Backup → Boot**, and confirm
-that both rollback ZIPs and both install ZIPs are available on the phone. Then
-install the widget ZIP first, the boot ZIP second, and reboot once manually.
-The packages do not reboot automatically. The boot updater checks product name,
-recovery fstab, block device `179:8`, 24,576 sectors and the expected current
-SHA-256. It saves and verifies a hash-named boot backup under
-`/sdcard/kylessopen-boot-backups/` before writing the partition. If that path is
-not writable, the backup write fails and `set -e` stops before the boot write.
-The rollback ZIP expects the patched boot hash as its current image. If a write
-is interrupted and the current hash is neither known image, restore the TWRP
-Boot backup rather than forcing either guarded ZIP.
+The owner took a TWRP **Backup → Boot** backup before installation; this is
+confirmed by the recovery log. The corrected installer checks product name,
+recovery fstab, block device `179:8`, 24,576 sectors and expected current
+SHA-256, and verifies its hash-named backup under
+`/sdcard/kylessopen-boot-backups/` before writing. The rollback ZIP expects the
+patched boot hash. If a future write is interrupted and the current hash is
+neither known image, restore the TWRP Boot backup rather than forcing a guarded
+ZIP.
 
-After the owner reports that installation completed and Android booted:
-
-1. Verify ADB, `service list | grep appwidget`, and
-   `pm list features | grep app_widgets`; the owner should physically confirm
-   that a home-screen widget can be added.
-2. Select MTP and PTP from the USB notification. Capture `sys.usb.config`,
-   `sys.usb.state`, and `/sys/class/android_usb/android0/functions`; confirm
-   enumeration and file visibility on the computer, and confirm ADB returns
-   after each mode transition.
-3. Check for new Settings, Trebuchet, or other application crashes. Bluetooth
-   `com.android.bluetooth` SIGABRT records are tracked separately.
-4. Only after MTP/PTP works, and only with the owner's approval, test the RSA
-   authorization prompt, revoke-authorizations flow, and cable replug. Preserve
-   the host key recovery route through TWRP before testing authorization.
-5. For a normal boot regression, install the boot rollback ZIP while the current
-   image still matches the patched hash, remove the widget feature with its
-   rollback ZIP, then reboot once. If the boot hash is unexpected or recovery
-   cannot boot, restore the TWRP Boot backup. The accessory rollback ZIP is a
-   separate package and does not undo these changes.
+The remaining owner-side checks are to leave MTP selected long enough for a
+live property capture, confirm the computer enumerates the phone as MTP and can
+copy a small file, and physically add a launcher widget. RSA authorization,
+revoke-authorizations and deliberate cable-replug testing remain separate
+follow-ups; do not run them until MTP works and the owner approves. For a normal
+boot regression, the owner can install the boot rollback ZIP while the current
+image matches its patched-hash guard, remove the widget feature with its
+rollback ZIP, and reboot once. Restore the TWRP Boot backup if the boot hash is
+unexpected or recovery cannot boot.
 
 The intermittent Settings crash remains a separate investigation. The USB
 selection capture shows EGL buffer/dequeue errors but no Java fatal exception
@@ -118,9 +108,67 @@ successfully ran both `awk` and `sha256sum`; `dd` reports support for
 and updater checks, and basename-aware sandbox cases for install, rollback,
 wrong-hash abort, and failed-backup abort. Corrected hashes are in the table
 above and `SHA256SUMS`; the earlier boot ZIP hashes are superseded. The corrected
-ZIPs have not been installed. The owner's current TWRP session can install the
-corrected boot install ZIP, then reboot once; keep the corrected rollback ZIP
-available on the phone.
+ZIPs were subsequently installed by the owner; see the post-install validation
+below. The original BusyBox-basename diagnosis and corrected hashes remain as
+package history.
+
+## Post-install device validation, 2026-12-18
+
+The owner reports installing the corrected USB boot ZIP and widget ZIP in TWRP,
+booting Android, then selecting **File transfer (MTP)** from the USB
+notification. The owner observed that USB mode now really changes. This is
+**DOĞRULANDI (owner-reported device test)** for the MTP init-trigger path and
+the first successful functional test of the ramdisk fix. Computer-side MTP
+enumeration and a completed file copy are not yet confirmed.
+
+Read-only ADB snapshots later in this session consistently observed the phone
+in its ADB-only mode, not MTP: `persist.sys.usb.config=adb`,
+`sys.usb.config=adb`, `sys.usb.state=adb`, legacy `functions=adb`,
+`enable=1`, gadget `state=CONFIGURED`, and `sys.usb.configfs=0`. The values
+were stable across four samples. This is a valid ADB-mode snapshot, but does
+not establish how long the owner's MTP selection persisted; no live capture was
+taken while MTP was selected. Persistence across idle time, cable replug, or
+reboot remains **TEST EDİLMEDİ**. The ADB host did not time out during this
+bounded read.
+
+The widget XML exists on `/system` and its bytes match the packaged source.
+PackageManager reports `android.software.app_widgets`, and Binder lists
+`appwidget: IAppWidgetService`: **DOĞRULANDI**. Physically adding a widget to
+the home screen remains **TEST EDİLMEDİ**.
+
+Crash check: the current `logcat -b crash` buffer is empty; a bounded recent
+events-buffer scan has no non-Bluetooth `am_crash`, `am_anr`, Java fatal, or
+native fatal entries. Current Dropbox crash-entry timestamp lists exactly
+match the 10-minute pre-install watch; no new Settings, Trebuchet, Browser, or
+system-server Dropbox record was added. The Android shell cannot enumerate
+`/data/tombstones` (`Permission denied`), so a direct post-install tombstone
+inventory is unavailable. Accessible crash evidence is **GEÇİCİ DOĞRULANDI**
+as clean; Bluetooth SIGABRT entries remain outside this investigation.
+Summary-only evidence is retained outside Git under
+`~/kylessopen-artifacts/usb-mtp-postinstall-20261218/`.
+
+### Separate intermittent ADB stall
+
+The owner reports that after the phone remains connected to the PC for a while,
+ADB commands stop responding; unplugging and reconnecting the cable restores
+ADB. Track this as a separate USB transport/gadget-resume issue, not as an MTP
+init-trigger failure. It is **GEÇİCİ DOĞRULANDI (owner report)**; the root cause
+has not been reproduced or established. The current read-only session responded
+normally, and no kernel, property, service, or cable state was changed by the
+agent.
+
+Source review supports several hypotheses but selects none: framework
+`UsbDeviceManager.setUsbConfig()` deliberately switches through `none` and
+waits up to one second for `sys.usb.state`; legacy `android_usb` function
+switches disconnect/reconfigure/reconnect the gadget; `msm72k_udc.c` marks the
+link `USB_STATE_SUSPENDED` on `STS_SLI`, then on `STS_PCI` marks it configured,
+acquires the USB wake lock and calls the gadget resume callback. A stale adbd
+USB transport, UDC/PHY suspend-resume handling, or a function-transition race
+are plausible. No failure-time host trace or correlated kernel/adbd log exists,
+so all are **TEST EDİLMEDİ** as root causes. The next useful capture must pair
+host-side `adb devices`/transport state with device USB state and kernel/adbd
+logs immediately before and after the stall; do not infer a code fix from a
+post-replug snapshot. No kernel change is proposed or made.
 
 ## Display pipeline follow-up, 2026-12-18
 
