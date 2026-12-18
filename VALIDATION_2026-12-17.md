@@ -1660,6 +1660,34 @@ source hash before Docker, and fails clearly when the source, output directory,
 or original backup is absent. No build or device action occurred in the failed
 invocation.
 
+### 2026-12-18 pairing crash and classic L2CAP correction
+
+The next physical test changed the symptom: the other phone discovered
+`GT-S7560M`, proving that inquiry results now reach the Android stack. Selecting
+the phone triggered a native `com.android.bluetooth` crash at 11:22:42.663.
+The tombstone records `SIGABRT` with:
+
+```text
+system/bt/device/src/controller.c:430:
+get_ble_suggested_default_data_length: assertion "ble_supported" failed
+```
+
+The backtrace is `l2cu_allocate_lcb` -> `l2c_link_hci_conn_req` ->
+`btm_sec_conn_req`. The local CM13 source initialized every new L2CAP control
+block by calling the BLE default data length getter, including
+`BT_TRANSPORT_BR_EDR` classic connections. The CSR7820 reports no BLE support,
+so a classic incoming connection called a BLE-only assertion and killed the
+Bluetooth service. The fix moves that getter into the `BT_TRANSPORT_LE` branch;
+classic BR/EDR allocation keeps its zero initialized BLE-only field and uses
+the existing classic path.
+
+The corrected `bluetooth.default.so` built successfully. Install and rollback
+packages are stored under `~/kylessopen-artifacts/bt-stack-fix/artifacts/`.
+The original library backup is SHA-256 `0b1a5de7...`; the corrected build is
+`81976166e00bdcb7a9ad442e912ecdc5d7760497bd98a11c3c01e5e82666de02`.
+The ZIPs have not been installed and no reboot or device write was performed.
+Physical pairing and file transfer remain pending after installation.
+
 ### 2026-12-18 BT discovery finding and source correction
 
 The read-only discovery capture narrowed the immediate failure. The diagnostic
