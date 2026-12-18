@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Package the user's experimental BT build without the reference BD_ADDR key.
+"""Package the v2 BT build with the 115200/no-flow PS profile.
 
 Run on the host; reads /srv and writes only /tmp/opencode/bt-fix/artifacts.
 The original PSR is retained unchanged. Neither PSR nor binaries belong in git.
 """
+import argparse
 import hashlib
 from pathlib import Path
 import re
@@ -68,35 +69,55 @@ def package(name, payload, updater):
 
 
 def main():
-    built = checked(Path('/srv/android/cm13/out/target/product/kylessopen/system/lib') / LIB,
-                    'e2d10cdf6ba4fd0d43ca8e8eedd3039d84ac1373e33cabf8249223bd7ebb6a77')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--library', type=Path, help='User-built v2 library; omit for rollback only')
+    parser.add_argument('--sha256', help='Expected SHA-256 of the user-built v2 library')
+    args = parser.parse_args()
+    if bool(args.library) != bool(args.sha256):
+        parser.error('--library and --sha256 must be provided together')
+    built = None
+    if args.library:
+        built = checked(args.library, args.sha256)
+        if (built[:5] != b'\x7fELF\x01' or built[18:20] != b'\x28\x00' or
+                b'PS load complete; BCSP link established at 115200/no-flow' not in built):
+            raise ValueError('Expected v2 ARM32 library with the 115200/no-flow marker')
     original = checked(BASE / 'backup/libbt-vendor.so.orig',
                        'e966c250a3729d9a867e0308c58f8fe8f9406ac5df2e46d3e69569f51edf7556')
     reference = checked(OUT / PSR,
                         '783b4bac0e63e4d945e486985f81e89cc11cf8679445adccf954c49f32e4b599')
     updater = checked(Path('/tmp/opencode/kylessopen-apn-data-artifacts/build/update-binary'),
                       'da4f75db55ab60d966bb0748b019d6021ab87adcc0397891dc1c054581044640')
-    # Preserve every byte except the one active factory-independent address
-    # assignment. Do not print or commit its value. Existing loader accepts
-    # the remaining 76 assignments without any rebuild of the user's library.
+    # Retain all bytes except address, UART bitrate and UART flow assignments.
+    # The original reference remains unchanged; no address value is printed.
     lines = reference.splitlines(keepends=True)
-    address = re.compile(rb'^\s*&0*1\s*=')
-    removed = [line for line in lines if address.match(line)]
-    if len(removed) != 1:
-        raise ValueError('Expected exactly one active PSKEY_BDADDR assignment')
-    filtered = b''.join(line for line in lines if not address.match(line))
+    assignment = re.compile(rb'^\s*&([0-9a-fA-F]+)\s*=')
+    protected = {0x0001, 0x01ea, 0x01bf}
+    removed = []
+    kept = []
+    for line in lines:
+        match = assignment.match(line)
+        if match and int(match[1], 16) in protected:
+            removed.append(int(match[1], 16))
+        else:
+            kept.append(line)
+    if len(removed) != 3 or set(removed) != protected:
+        raise ValueError('Expected exactly the address, bitrate and flow assignments')
+    filtered = b''.join(kept)
     active = re.findall(rb'^\s*&[0-9a-fA-F]+\s*=', filtered, re.M)
-    if len(active) != 76:
-        raise ValueError('Expected 76 remaining PS assignments')
+    if len(active) != 74:
+        raise ValueError('Expected 74 remaining PS assignments')
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / 'PSConfig_7820_rev26.no-bdaddr.psr').write_bytes(filtered)
-    install = package('kylessopen-libbt-vendor-install-no-bdaddr.zip',
-                      {LIB: built, PSR: filtered, SCRIPT: script()}, updater)
-    rollback = package('kylessopen-libbt-vendor-rollback-no-bdaddr.zip',
+    derivative = OUT / 'PSConfig_7820_rev26.v2-115200.psr'
+    derivative.write_bytes(filtered)
+    outputs = []
+    if built is not None:
+        outputs.append(package('kylessopen-libbt-vendor-v2-115200-install.zip',
+                               {LIB: built, PSR: filtered, SCRIPT: script()}, updater))
+    rollback = package('kylessopen-libbt-vendor-v2-115200-rollback.zip',
                        {LIB: original, SCRIPT: script(rollback=True)}, updater)
-    manifest = OUT / 'SHA256SUMS-no-bdaddr'
-    manifest.write_text(''.join(f'{digest(p.read_bytes())}  {p.name}\n' for p in
-                               [install, rollback, OUT / 'PSConfig_7820_rev26.no-bdaddr.psr']))
+    outputs += [rollback, derivative]
+    manifest = OUT / 'SHA256SUMS-v2-115200'
+    manifest.write_text(''.join(f'{digest(p.read_bytes())}  {p.name}\n' for p in outputs))
     print(manifest.read_text(), end='')
 
 

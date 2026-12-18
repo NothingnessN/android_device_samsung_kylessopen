@@ -18,8 +18,12 @@
 #include "ubcsp.h"
 
 #define PS_CONFIG_PATH "/system/etc/PSConfig_7820_rev26.psr"
-#define PS_CMD_TIMEOUT_MS 1500
-#define PS_RESET_TIMEOUT_MS 800
+#define PS_CMD_TIMEOUT_MS 350
+#define PS_RESET_TIMEOUT_MS 400
+#define PS_LOAD_BUDGET_MS 2000
+/* Leave room inside Bluedroid's 8 s timer for HCI startup and recovery. */
+#define SERIAL_BUDGET_MS 5500
+#define LINK_TIMEOUT_MS 600
 #define CSR_VARID_PS 0x7003
 #define CSR_VARID_WARM_RESET 0x4002
 #define CSR_STORES_PSRAM 0x0008
@@ -30,6 +34,8 @@ static pthread_t worker;
 static bool running, io_error;
 static uint8 input[1024], output[8256];
 static size_t pos, available, used;
+static int64_t io_deadline;
+static int64_t now_ms(void);
 
 int bt_hardware_init(void)
 {
@@ -66,12 +72,19 @@ void put_uart(uint8 byte)
 static bool send_all(int fd, const uint8 *bytes, size_t count)
 {
     while (count) {
+        if (io_deadline && now_ms() >= io_deadline) return false;
         ssize_t n = fd == uart ? write(fd, bytes, count) :
                 send(fd, bytes, count, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) {
             struct pollfd p = {fd, POLLOUT, 0};
-            if (poll(&p, 1, 300) > 0 && (p.revents & POLLOUT)) continue;
+            int timeout = 300;
+            if (io_deadline) {
+                int64_t remaining = io_deadline - now_ms();
+                if (remaining <= 0) return false;
+                if (remaining < timeout) timeout = (int)remaining;
+            }
+            if (poll(&p, 1, timeout) > 0 && (p.revents & POLLOUT)) continue;
         }
         if (n <= 0) return false;
         bytes += n;
@@ -107,12 +120,19 @@ static int64_t now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static int64_t deadline_after(int timeout_ms)
+{
+    int64_t deadline = now_ms() + timeout_ms;
+    if (io_deadline && deadline > io_deadline) deadline = io_deadline;
+    return deadline;
+}
+
 static int configure_uart(speed_t speed, bool flow, bool even_parity)
 {
     struct termios t;
     if (tcgetattr(uart, &t)) return -1;
     cfmakeraw(&t);
-    t.c_cflag &= ~(CRTSCTS | CSTOPB | PARODD);
+    t.c_cflag &= ~(CRTSCTS | CSTOPB | PARODD | CSIZE);
     t.c_cflag |= CLOCAL | CREAD | PARENB | CS8;
     if (!even_parity) t.c_cflag |= PARODD;
     if (flow) t.c_cflag |= CRTSCTS;
@@ -128,12 +148,13 @@ static bool link_establish(void)
     io_error = false;
     ubcsp_initialize();
     arm_receiver();
-    for (int i = 0; i < 4000; ++i) {
+    int64_t deadline = deadline_after(LINK_TIMEOUT_MS);
+    while (now_ms() < deadline) {
         uint8 activity;
         int delay = pump(&activity);
         if (delay < 0) return false;
         if (activity & UBCSP_PACKET_SENT) return true;
-        if (delay) usleep(1000);
+        if (delay > 0 && !available) usleep((useconds_t)delay * 100);
     }
     return false;
 }
@@ -158,9 +179,9 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
     cp[5] = command >> 8;
     cp[6] = size & 0xff;
     cp[7] = size >> 8;
-    cp[8] = ps_seq & 0xff;
-    cp[9] = ps_seq >> 8;
-    ps_seq++;
+    uint16 sequence = ps_seq++;
+    cp[8] = sequence & 0xff;
+    cp[9] = sequence >> 8;
     cp[10] = varid & 0xff;
     cp[11] = varid >> 8;
     if (length) memcpy(cp + 14, value, length);
@@ -174,7 +195,9 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
     ubcsp_send_packet(&packet);
 
     bool sent = false;
-    int64_t deadline = now_ms() + timeout_ms;
+    bool replied = false;
+    uint16 reply_status = 0;
+    int64_t deadline = deadline_after(timeout_ms);
     while (now_ms() < deadline) {
         uint8 activity;
         int delay = pump(&activity);
@@ -186,20 +209,31 @@ static int bccmd_command(uint16 command, uint16 varid, const uint8 *value,
         if (activity & UBCSP_PACKET_RECEIVED) {
             uint8 *p = received.payload;
             uint16 n = received.length;
-            if (sent && n >= 13 && p[0] == 0xff && p[2] == 0xc2) {
-                uint16 status = p[11] | (p[12] << 8);
-                if (status_out) *status_out = status;
-                arm_receiver();
-                return status ? -EIO : 0;
+            if (received.channel == 5 && n >= 13 && p[0] == 0xff &&
+                    p[1] == n - 2 && p[2] == 0xc2 &&
+                    (p[3] | (p[4] << 8)) == command + 1 &&
+                    (p[5] | (p[6] << 8)) * 2 == n - 3 &&
+                    (p[7] | (p[8] << 8)) == sequence &&
+                    (p[9] | (p[10] << 8)) == varid) {
+                replied = true;
+                reply_status = p[11] | (p[12] << 8);
             }
             arm_receiver();
         }
-        usleep(delay > 0 ? (useconds_t)delay * 100 : 1000);
+        /* A response may precede the reliable packet's acknowledgement.
+         * Keep pumping until ACK too; ubcsp still owns packet/cp until then. */
+        if (sent && replied) {
+            if (status_out) *status_out = reply_status;
+            return reply_status ? -EIO : 0;
+        }
+        /* Zero means poll immediately: ubcsp emits one byte per call. */
+        if (delay > 0 && !available) usleep((useconds_t)delay * 100);
     }
     return -ETIMEDOUT;
 }
 
-static int psr_send_line(char *line)
+/* 0 = written, 1 = intentionally skipped, negative = failed. */
+static int psr_send_line(char *line, int64_t deadline)
 {
     char *eq = strchr(line, '=');
     if (!eq) return -EINVAL;
@@ -207,6 +241,13 @@ static int psr_send_line(char *line)
     char *endp;
     unsigned long key = strtoul(line + 1, &endp, 16);
     if (endp == line + 1 || key > 0xffff) return -EINVAL;
+
+    /* Do not provision an address or change the known-working transport.
+     * The 3 Mbaud/flow path failed on this device; isolate RF PS loading. */
+    if (key == 0x0001 || key == 0x01ea || key == 0x01bf) {
+        ALOGI("PS load: skipping protected key 0x%04lx", key);
+        return 1;
+    }
 
     uint8 data[128];
     uint16 size = 0;
@@ -234,15 +275,15 @@ static int psr_send_line(char *line)
     memcpy(value + 6, data, size);
 
     uint16 status = 0;
+    int64_t remaining = deadline - now_ms();
+    if (remaining <= 0) return -ETIMEDOUT;
+    int timeout = remaining < PS_CMD_TIMEOUT_MS ? (int)remaining : PS_CMD_TIMEOUT_MS;
     int err = bccmd_command(0x0002, CSR_VARID_PS, value, size + 6, true,
-            &status, PS_CMD_TIMEOUT_MS);
+            &status, timeout);
     if (err < 0) {
-        ALOGE("PS load: key 0x%04lx failed: %s", key, strerror(-err));
+        ALOGE("PS load: key 0x%04lx failed: %s, status 0x%04x",
+                key, strerror(-err), status);
         return err;
-    }
-    if (status) {
-        ALOGE("PS load: key 0x%04lx rejected: status 0x%04x", key, status);
-        return -EIO;
     }
     return 0;
 }
@@ -250,6 +291,8 @@ static int psr_send_line(char *line)
 /* Returns 0 after loading all keys, 1 if the PSR file is absent, -1 on error. */
 static int load_psr(const char *path)
 {
+    int64_t started = now_ms();
+    int64_t deadline = deadline_after(PS_LOAD_BUDGET_MS);
     static char text[16384];
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
@@ -296,8 +339,13 @@ static int load_psr(const char *path)
             next = p + strlen(p);
         }
         if (*p == '&') {
-            if (psr_send_line(p) < 0) return -1;
-            count++;
+            int err = psr_send_line(p, deadline);
+            if (err < 0) {
+                ALOGE("PS load aborted after %d keys (%lld ms)", count,
+                        (long long)(now_ms() - started));
+                return -1;
+            }
+            if (!err) count++;
         }
         p = next;
     }
@@ -305,7 +353,8 @@ static int load_psr(const char *path)
         ALOGE("PS config %s contains no active keys", path);
         return -1;
     }
-    ALOGI("PS load: %d keys written to controller RAM", count);
+    ALOGI("PS load: %d keys written to controller RAM in %lld ms", count,
+            (long long)(now_ms() - started));
     return 0;
 }
 
@@ -323,16 +372,21 @@ static int ps_load_and_attach(void)
         return -1;
     }
     usleep(50000);
-    if (configure_uart(B3000000, true, true)) {
-        ALOGE("PS load: cannot switch UART to 3 Mbaud with flow control: %s",
+    if (configure_uart(B115200, false, false)) {
+        ALOGE("PS load: cannot restore UART to 115200/no-flow: %s",
                 strerror(errno));
         return -1;
     }
     if (!link_establish()) {
-        ALOGE("PS load: BCSP link at 3 Mbaud failed");
-        return -1;
+        /* BlueZ uses even parity; the existing working CM13 path used odd.
+         * Try even at the same baud before discarding the RAM patches. */
+        ALOGW("PS load: post-reset odd-parity link failed; trying even parity");
+        if (configure_uart(B115200, false, true) || !link_establish()) {
+            ALOGE("PS load: BCSP link at 115200 failed after warm reset");
+            return -1;
+        }
     }
-    ALOGI("PS load complete; BCSP link established at 3 Mbaud");
+    ALOGI("PS load complete; BCSP link established at 115200/no-flow");
     return 0;
 }
 
@@ -341,9 +395,9 @@ static bool recover_default_115200(void)
     if (uart >= 0) close(uart);
     uart = -1;
     if (power_path[0]) {
-        bt_hardware_power(false);
+        if (bt_hardware_power(false)) return false;
         usleep(100000);
-        bt_hardware_power(true);
+        if (bt_hardware_power(true)) return false;
         usleep(200000);
     }
     uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
@@ -421,9 +475,12 @@ int bt_hardware_serial(bool enable)
         if (pair[1] >= 0) close(pair[1]);
         if (uart >= 0) close(uart);
         pair[0] = pair[1] = uart = -1;
+        io_deadline = 0;
         return 0;
     }
     if (running) return pair[0];
+    int64_t started = now_ms();
+    io_deadline = started + SERIAL_BUDGET_MS;
     uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (uart < 0 || configure_uart(B115200, false, false)) goto fail;
     if (!link_establish()) goto fail;
@@ -433,6 +490,8 @@ int bt_hardware_serial(bool enable)
         if (!recover_default_115200()) goto fail;
         ALOGI("BCSP link established (defaults)");
     }
+    ALOGI("CSR serial ready after %lld ms", (long long)(now_ms() - started));
+    io_deadline = 0;
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) ||
             pthread_create(&worker, NULL, bridge, NULL)) goto fail;
     running = true;

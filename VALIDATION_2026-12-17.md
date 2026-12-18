@@ -1406,3 +1406,103 @@ No automated UI stress, force-stop, buffer clearing or setting changes ran.
 | BT build pending → user's build succeeds, exact `e2d10cdf...` library packaged | **DOĞRULANDI** (build/payload); discovery **TEST EDİLMEDİ** | User build output, host SHA-256, ZIP payload equality | Replacement rollback restores original `e966c250...` and removes PSR |
 | Original PSR includes a fixed address assignment → derivative excludes only PSKEY_BDADDR, 76 active keys remain | **DOĞRULANDI** (package audit); runtime **TEST EDİLMEDİ** | `tools/package-bt-test.py`, input/derivative hashes, `SHA256SUMS-no-bdaddr` | Keep original reference locally; use rollback for the device |
 | Settings previously crashed → user reports no crash at the same point in a short test; target errors absent from retained logs | **GEÇİCİ DOĞRULANDI** | Installed libgui hash `4a3d9216...`; read-only logcat at 01:45; user report | Separate libgui rollback restores `c58686ea...` |
+
+## 2026-12-18: Bluetooth enable regression diagnosed; v2 source prepared
+
+The user installed the no-BDADDR test package and reported that Bluetooth
+would no longer enable. Read-only ADB checks confirm installed library
+`e2d10cdf...`, installed PSR `087c0851...`, and correct 0644 root:root
+system_file metadata. Raw logs and pulled files remain outside git under
+`~/ky-evidence/bt-regression-20261218/`; no address is reproduced here.
+No device toggle, flash, reboot or target build was performed by the agent.
+
+The same sequence occurs on multiple recorded attempts. Device-time example:
+
+| Time | Evidence | Interpretation |
+| --- | --- | --- |
+| 02:15:10.249 | `bt_hci: start_up` | Bluedroid starts its 8 s startup timer |
+| 02:15:11.081 | `ky_bcsp: BCSP link established` | Initial 115200 link works |
+| 02:15:17.994 | `PS load: 76 keys written to controller RAM` | Loader reports completion after 6.913 s; old reply checks were incomplete |
+| 02:15:18.254 | `bt_hci: startup_timer_expired` | 8 s startup budget expires during reattach |
+| 02:15:21.220 | `PS load: BCSP link at 3 Mbaud failed` | Requested fast transport does not establish; underlying cause still unknown |
+| 02:15:22.256 | `Error enabling Bluetooth (enable timeout)` | Adapter gives up |
+| 02:15:22.301 | `BCSP link established (defaults)` | Fallback works about 45 ms too late for the adapter and 4 s after the HCI timer |
+
+`system/bt/hci/src/hci_layer.c` defines `DEFAULT_STARTUP_TIMEOUT_MS=8000`
+and arms the timer before USERIAL_OPEN. The new PS transaction loop slept
+1 ms even when `ubcsp_poll()` returned zero. The BCSP implementation emits
+one TX byte per immediate poll: this introduced per-byte delay across every
+PS packet. The 4000-iteration link loop also counted immediate TX work
+instead of enforcing an elapsed-time budget. Its late successful fallback
+could not undo Android's already-expired startup. These are source and
+runtime evidence for the enable regression, not proof that PS omission was
+the original discovery problem. SELinux reports permissive mode, so the
+retained AVC messages do not establish an enforcing denial as the cause.
+
+**v2 changes (source only; target build/test pending):**
+
+- Honor immediate BCSP polling without sleeping per byte. Sleep only when
+  BCSP requests a delay and no received input is buffered.
+- Use monotonic elapsed deadlines: 600 ms per link, 350 ms per PS command,
+  2000 ms for the entire PS load, 400 ms for reset and 5500 ms shared serial
+  initialization budget. UART EAGAIN polls honor the remaining shared
+  budget. These bound userspace loops; kernel syscall/scheduler delays are
+  not a hard realtime guarantee and require device measurement.
+- Keep 115200/no-flow through warm reset; omit PSKEY_UART_BITRATE (`0x01ea`)
+  and PSKEY_UART_FLOW_CONTROL (`0x01bf`) from this test profile. The loader
+  itself skips those keys and PSKEY_BDADDR (`0x0001`) even if provided an
+  unfiltered file. The known CM13 odd-parity setting is tried first; an
+  even-parity reattach at the same baud is a bounded fallback. RF/other PS
+  entries remain experimental. The 3 Mbaud failure is deferred, not claimed
+  fixed. If PS loading/reattach fails, rfkill recovery still attempts the
+  original 115200 defaults before returning serial-open failure.
+- Validate BCCMD response channel, event length, response command, word
+  count, sequence, varid and status. Remember a response received before the
+  reliable transmit ACK and keep pumping until both arrive, preserving
+  stack-backed command lifetime until ACK. Log nonzero status with its key.
+
+The derivative PSR now has 74 active assignments, SHA-256
+`0f1c4f89f29b8720706ae0720fe2e150deaf38bc00ef3d064f6666f36c1bfeb0`.
+Only the three protected assignment lines differ from the unchanged CM11
+reference `783b4bac...`. Original provenance/licensing restrictions remain;
+PSR and binaries stay outside git. No factory/random address is provisioned.
+
+Host tests in `tools/tests/bt-ps-loader.c`, with ASan/UBSan and warnings as
+errors, passed 74 PSRAM writes, protected-key filtering, immediate polling,
+response-before-ACK, rejection of wrong sequence/varid/channel/length,
+nonzero status handling, silent-command/link deadlines, empty values and
+blocked UART output. These use a simulated controller and do not measure
+real UART/RF performance or establish that Bluetooth will enable. Shell
+syntax validation and a read-only `git apply --check` against `/srv` passed.
+
+**Next user-run command (build and package, no device operation):**
+
+```bash
+bash /home/nothingnessn/kylessopen-cm13/tools/build-bt-test-v2.sh
+```
+
+This checks the existing original backup `e966c250...` without overwriting
+it, snapshots the patched source, mounts `/srv/android` read-only and only
+`out/` writable in Docker, and bind-mounts the source snapshot. It builds
+only libbt-vendor, prints the resulting SHA-256 and invokes the packager
+with that expected hash. The packager rejects an older library lacking the
+v2 marker. Both final install/rollback scripts keep the established two
+/system targets and metadata; no /data, boot image or kernel operation.
+
+Expected install output after that command:
+`/tmp/opencode/bt-fix/artifacts/kylessopen-libbt-vendor-v2-115200-install.zip`.
+It does not exist until the user builds v2; do not reuse either earlier
+install ZIP. A verified rollback is already available as
+`kylessopen-libbt-vendor-v2-115200-rollback.zip` (SHA-256
+`707397e679d9ef0f319ee64152ef2edc52e90f477d1c731fbb788e976b73fb92`),
+restoring original `e966c250...` and deleting only the PSR. The earlier
+no-BDADDR rollback has identical contents and hash. The source/artifact
+staleness caveat remains: `/srv` source is unchanged until the user
+permanently applies the reviewed patch after testing. The new incremental
+patch is `/tmp/opencode/bt-fix/v2/bt_hardware.c.patch`.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| BT enabled without discovery → experimental PS package prevents enable because startup expires before fallback | **DOĞRULANDI** (regression sequence); 3 Mbaud failure cause unresolved | User report, installed hashes, repeated log timelines, 8 s source timer | Existing no-BDADDR or v2 rollback restores `e966c250...` and deletes PSR |
+| Per-byte sleeps and late fallback → immediate polling, shared deadlines, 115200-only PS profile and stricter reply matching | **SADECE KAYNAKTA**; physical enable/discovery **TEST EDİLMEDİ** | Source diff; host simulated-controller tests with ASan/UBSan pass | Same original-library rollback; no persistent controller write |
+| Earlier ZIP generation accepts only old fixed build → v2 user build script verifies backup and packages only new ARM32 marker/hash | **DOĞRULANDI** (script/static/package checks); Docker build **TEST EDİLMEDİ** | Shell syntax, rollback integrity, packager rejection of old e2d10cdf artifact | Retain original backup; install artifact generated only after user build |
