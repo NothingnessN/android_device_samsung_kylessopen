@@ -1,0 +1,33 @@
+--- a/system/bt/device/src/controller.c
++++ b/system/bt/device/src/controller.c
+@@ -253,7 +253,17 @@
+ #endif
+ 
+   if (simple_pairing_supported) {
+-    response = AWAIT_COMMAND(packet_factory->make_set_event_mask(&CLASSIC_EVENT_MASK));
++    // Avoid LE and reserved bits in the DUMO mask rejected by CSR 2.1.
++    // BlueZ's classic event selection, in the factory's MSB-first order:
++    // wire ff ff fb ff 07 f8 bf 1d. Includes RSSI/EIR and SSP events.
++    const bt_event_mask_t csr_classic_mask = {
++      "\x1d\xbf\xf8\x07\xff\xfb\xff\xff"
++    };
++    const bt_event_mask_t *event_mask = &CLASSIC_EVENT_MASK;
++    if (bt_version.manufacturer == 10 && bt_version.hci_version == 0x04 &&
++        !ble_supported)
++      event_mask = &csr_classic_mask;
++    response = AWAIT_COMMAND(packet_factory->make_set_event_mask(event_mask));
+     packet_parser->parse_generic_command_complete(response);
+   }
+ 
+--- a/system/bt/stack/btm/btm_ble_privacy.c
++++ b/system/bt/stack/btm/btm_ble_privacy.c
+@@ -720,7 +720,8 @@
+     UINT8 rl_state = btm_cb.ble_ctr_cb.rl_state;
+ 
+     /* if controller does not support RPA offloading or privacy 1.2, skip */
+-    if (controller_get_interface()->get_ble_resolving_list_max_size()== 0)
++    if (!controller_get_interface()->supports_ble() ||
++        controller_get_interface()->get_ble_resolving_list_max_size()== 0)
+         return FALSE;
+ 
+     btm_cb.ble_ctr_cb.rl_state &= ~rl_mask;

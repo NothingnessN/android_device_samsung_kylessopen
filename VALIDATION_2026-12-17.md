@@ -1853,3 +1853,188 @@ workload prevent attributing any difference to the USB feature ZIP.
 | Launcher frame timing | 84.21/95.04/106.26 → 84.33/94.03/105.53 ms, each 120 valid rows; conditions differ | **GEÇİCİ DOĞRULANDI** (measurement); **TEST EDİLMEDİ** (USB benefit) | `usb-postinstall-frame-comparison.json`; `usb-postinstall-launcher-framestats-1380-valid-attempt.txt`; `usb-postinstall-measurement-state.txt` | Temporary screen timeout restored to captured 1800000 ms |
 | Jank aggregate | 553/557 (99.28%) → 984/1020 (96.47%); differing workloads and frame counts | **GEÇİCİ DOĞRULANDI** (counters); **TEST EDİLMEDİ** (causal improvement) | Raw gfxinfo files referenced above | No tuning retained |
 | Debug toggle / revoke / RSA / cable | deferred → still deferred until mode switching and crash work is resolved and user reconfirms | **TEST EDİLMEDİ** | User-required test gate | No key or debug setting altered |
+
+## 2026-12-18: independent Bluetooth v4 audit and physical-test handoff
+
+This section supersedes the earlier pending-install/discovery statements for
+Bluetooth only. Private evidence is under
+`~/ky-evidence/bt-v4-review-20261218/`; filenames below are relative to that
+directory unless specified. Raw dumps, addresses, passkeys, keys and binaries
+remain outside Git. The full external progress history is
+`~/ky-evidence/PROGRESS.md`; the current handoff is also retained in
+`BT_PROGRESS_2026-12-18.md`.
+
+### Package and installed-file verification
+
+Both packages reside in `~/kylessopen-artifacts/bt-classic-v4/artifacts/`.
+Independent ZIP CRC checks and `unzip -t` pass. Each contains exactly the HAL,
+updater-script and update-binary. The first script line is
+`ui_print("NothingnessN");`; the script asserts kylessopen, mounts the existing
+ext4 system partition if necessary, extracts only
+`/system/lib/hw/bluetooth.default.so`, and sets root:root, 0644,
+`u:object_r:system_file:s0`. It unmounts system and requests a manual reboot;
+it does not reboot, delete data, or write boot/EFS/NV/controller PS flash.
+The shared update-binary matches `da4f75db55ab60d966bb0748b019d6021ab87adcc0397891dc1c054581044640`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| v4 install ZIP | `95d48391a156a6a7af57f14d68289031aef45184a569bbc98a29d006832ffeeb` |
+| v4 HAL, 1,510,252 bytes | `150af9cd254a7e04502a5d72901a184f7b84b5e006068a5bc690eccd6f6108c4` |
+| Separate pre-v4 rollback ZIP | `d2a36bfcaad2c05416ac776a2eda8be4da3121037efd1fbb6351267cb3b595be` |
+| Rollback HAL, 1,510,252 bytes | `81976166e00bdcb7a9ad442e912ecdc5d7760497bd98a11c3c01e5e82666de02` |
+
+The rollback HAL equals the actual pre-v4 device pull in
+`../bt-snoop-round-20261218/baseline/bluetooth.default.so` byte for byte.
+It intentionally differs from the **current** device: a fresh read-only pull
+matches the v4 HAL exactly, independently confirming that v4 is installed.
+Evidence: `package-audit.json`, `rollback-unzip-test.txt` and the private pulls.
+
+### Event mask, discovery and SSP
+
+The first `dumpsys bluetooth_manager` retained the current boot's CM13
+in-memory snoop. This is actual captured HCI traffic, not an inference from
+the UI or a newly enabled full-file startup capture. The retained summary
+contains the startup command and reply, nine EIR events, and three complete
+SSP exchanges. Do not repeat the dump expecting the same history: CM13 drains
+this summary ring. `hci-metadata.json` contains only whitelisted metadata and
+relative microsecond timing, with no addresses, passkeys, names or ACL data.
+
+The wire mask changed from `ffffffffffffbf3d` with status `0x12` to
+`fffffbff07f8bf1d` with status `0x00`. EIR (`0x2f`) occurs nine times; IO
+Capability Request (`0x31`), Response (`0x32`), User Confirmation Request
+(`0x33`) and Simple Pairing Complete (`0x36`) each occur three times.
+This verifies the immediate compatibility fix and supports the missing-mask
+explanation. The controller's retained default mask was not itself read back,
+so the proposed default-mask mechanism remains an inference. There is no
+remaining reason to bisect rejected mask bits in this round.
+
+The no-input/no-output peer exchange succeeds: Simple Pairing Complete and
+Authentication Complete are both `0x00`, followed by encryption success.
+QCY is bonded and both Headset and A2DP state machines are Connected in the
+service dump, consistent with the owner's successful pairing report.
+
+Two display-yes/no peer exchanges fail. Their User Confirmation Requests are
+followed **30.224290 s** and **30.224887 s** later by Simple Pairing Complete
+`0x05` and Authentication Complete `0x05`; disconnection reason is `0x35`.
+No positive or negative HCI User Confirmation Reply occurs in either interval.
+The owner identifies these failed attempts as Redmi pairing. The pairing
+dialog launches at 15:31:44 and 15:32:33; logcat and DropBox record a Settings
+`BluetoothPairingDialog` input-dispatch ANR at 15:33:08. The ANR's 12.153-s
+CPU window assigns Bluetooth 67% and total CPU 95%. This supports a delayed
+confirmation/host responsiveness problem, rather than proof of a wrong PIN.
+The responsible thread and exact cause of the load are still unproven:
+the ANR entry itself says the traces file was missing. This is a newly
+identified **Settings ANR**, not a demonstrated new native Bluetooth crash.
+The captured crash buffer is empty; that does not prove lifetime crash freedom.
+
+QCY pairing succeeds, so address provisioning is out of scope. No address
+generation, write, fallback, EFS/persist mount, or default-address experiment
+was performed or proposed for this handoff.
+
+### Audio and power limits
+
+The owner reports no audible QCY music. The retained log shows A2DP starting
+and suspending, 41 `UNDERFLOW` messages and 12 `Audio Congestion` messages.
+Audio policy exposes an A2DP device; AudioFlinger has a 44.1-kHz PCM16 A2DP
+output. At collection time all tracks were inactive and outputs in standby,
+so those dumps do not prove the active playback path or explain the silence.
+The vendor source deliberately remains at 115200/no-flow; its throughput is
+an additional audio bottleneck candidate, not a measured root cause or an
+authorization to retry baud/flow changes. No speculative audio patch was made.
+
+The retained log also has a brief SCO establishment followed by
+`Audio Connected without any listener` and immediate disconnect. This does
+not verify speech routing. The owner cannot currently install a SIM; do not
+request a cellular call. HFP service connection is verified, audible SCO in
+both directions remains untested, and a later SIM-free test needs a suitable
+audio client rather than a raw connect request alone.
+
+A separate USB-connected, media-idle sample lasted 5.085 s: Bluetooth used
+2/509 CPU ticks (0.39%), with `hci_thread` accounting for those two ticks.
+The active-since/total-time counters for `bluesleep` and
+`msm_serial_hs_dma` both increased by about 5.087 s. Another historical
+`bluesleep` entry is inactive. Thus low idle CPU does not establish controller
+sleep or acceptable battery drain. USB-free sleep and an actual BT-OFF control
+remain untested; no kernel or wake-lock control was changed.
+
+| Before → after | Label | Evidence file | Rollback |
+| --- | --- | --- | --- |
+| Package only reported ready → both ZIPs independently verified; device HAL equals v4 | **DOĞRULANDI** | `package-audit.json`; `rollback-unzip-test.txt`; private HAL pulls | Pre-v4 rollback ZIP `d2a36bfc…`; owner installation/reboot approval required |
+| Set Event Mask rejected `0x12` → accepted `0x00`, nine EIR results, SSP events present | **DOĞRULANDI** | `bluetooth-manager.txt`; `hci-metadata.json` | Same pre-v4 rollback; reintroduces discovery limitation |
+| QCY pairing untested → successful authentication/encryption and bonded/connected profiles | **DOĞRULANDI** | `hci-metadata.json`; `bluetooth-manager.txt`; owner report | No bond removed by agent |
+| Redmi failed without SSP events → SSP reaches confirmation, two failures after 30.225 s without host HCI confirmation reply | **DOĞRULANDI** (capture); **GEÇİCİ DOĞRULANDI** (host-delay explanation) | `hci-metadata.json`; `logcat.txt`; `dropbox-anr.txt` | No new pairing fix installed |
+| Music expected over QCY → no audible sound reported; underflow/congestion retained | **GEÇİCİ DOĞRULANDI** (symptom); **TEST EDİLMEDİ** (cause) | `logcat.txt`; `audio.txt`; `media-audio-policy.txt`; `media-audio-flinger.txt` | No audio change made |
+| HFP connected → brief SCO link observed, audible uplink/downlink unverified | **TEST EDİLMEDİ** (speech) | `bluetooth-manager.txt`; `logcat.txt` | No audio client or call started by agent |
+| Prior pairing CPU load → current idle BT 0.39%, UART/bluesleep still active | **GEÇİCİ DOĞRULANDI** | `idle-before.txt`; `idle-after.txt`; `idle-metadata.json` | No power control changed |
+
+### Read-only /srv audit
+
+No `/srv` file was edited, reverted or built in this session. In
+`system/bt` at HEAD `ad7555c9d783be7e360de0edf114f3da8da70b5f`, the complete
+tracked diff contains exactly the following two files:
+
+| Live file | Exact repository representation | Result |
+| --- | --- | --- |
+| `bta/ag/bta_ag_cmd.c` | `system-patches/replay/system-bt.patch` | HEAD plus patch reconstructs every byte; live SHA-256 `36f26e06e0a346549f7d5d850a66284d6d6f51c9b2c1ac1cc377f41ef9256a3e` |
+| `stack/l2cap/l2c_utils.c` | `system-patches/0006-kylessopen-classic-l2cap-ble-guard.patch` | HEAD plus patch reconstructs every byte; live SHA-256 `7da2bc1432373ea542fedba0ccf1bc93a2c835f70c866a6cd3c2e676a4c9d05b` |
+
+`device/src/controller.c` (`f96ccdce…`) and
+`stack/btm/btm_ble_privacy.c` (`6330605e…`) equal their **Git HEAD** versions;
+they have no current live diff. Those hashes are the **pre-v4 inputs**, not
+proof that v4 was directly applied to `/srv`. Historical writes cannot be
+determined from current content alone. The existing L2CAP change is real;
+reversal remains the owner's decision. Nothing was reverted.
+
+Replaying the Bluetooth replay patch, 0006, and 0007 on a private HEAD copy
+also exactly reproduces the v4 controller/privacy/L2CAP build inputs. The
+build helper now follows that procedure and binds the reviewed HFP file as
+well, removing its dependency on a live dirty L2CAP input. Shell/Python syntax
+and byte-equality checks pass; **no new target build or ZIP generation ran**.
+Evidence: `bt-source-equivalence.json`, `bt-patch-replay.txt` and private
+`~/kylessopen-artifacts/bt-classic-v4/audit-from-head/`.
+
+Related project diffs were saved privately under `srv-audit/`:
+
+| Project | Files different from its HEAD | Repository comparison |
+| --- | --- | --- |
+| `frameworks/base` | `libs/hwui/AssetAtlas.cpp`, `libs/hwui/renderthread/EglManager.cpp`, `packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBar.java`, `services/core/java/com/android/server/BluetoothManagerService.java`, `services/core/java/com/android/server/LockSettingsService.java` | All five exactly reconstructed by `frameworks-patches/replay/frameworks-base.patch` |
+| `frameworks/native` | `libs/gui/Surface.cpp`, `services/surfaceflinger/DisplayHardware/HWComposer.cpp` | Both exactly reconstructed by `frameworks-patches/replay/frameworks-native.patch`; the additional deprecated-dequeue guard is not part of this live diff |
+| `packages/apps/Settings` | `res/xml/tether_prefs.xml`, `src/com/android/settings/TetherSettings.java`; two untracked `res/values{,-tr}/wifi_ap_clients.xml` files | Both tracked diffs exactly reconstructed by `system-patches/replay/packages-settings.patch`; newly created resource files were included in private reconstruction, not changed live |
+| `packages/apps/Bluetooth` | None | Clean |
+| `kernel/samsung/kylessopen` | `arch/arm/mach-msm/Kconfig`, `arch/arm/mach-msm/acpuclock-7201.c`, `arch/arm/mach-msm/board-kyle.c`, `drivers/net/wireless/ath/ath6kl/htc.c`, `security/selinux/hooks.c` | Board and HTC files exactly reconstructed from focused 0008/0007 hunks; hooks exactly matches the **untracked** 0011 review-only patch; 1380-MHz Kconfig/clock edits are documented protected user changes, **not represented by a committed patch** |
+| `device/samsung/kylessopen` | `Android.mk`, `BoardConfig.mk`, `cm.mk`, `device.mk`, `overlay/frameworks/base/core/res/res/values/config.xml`, `proprietary-files.txt`, `ramdisk/fstab.kylessopen`, `ramdisk/init.kylessopen.rc`, `ramdisk/ueventd.kylessopen.rc`, `sepolicy/file_contexts`; additional untracked source directories listed in private status | Full device-tree changes, not a focused BT patch: Android.mk, overlay, fstab, ueventd and file_contexts match repository copies; BoardConfig.mk, cm.mk, device.mk, proprietary-files.txt and init differ. No claim of complete patch equality; unrelated USB/boot/widget and user work left untouched |
+
+These exceptions mean **not every dirty /srv file can be certified as matching
+a committed patch**. No unrelated source was staged to hide that distinction.
+Detailed per-file results: `related-source-equivalence.json`,
+`kernel-patch-equivalence.json`, and saved project `*.diff.txt`/`*.status.txt`.
+Protected hashes remain `melfas_ts.c af0cf045…`,
+`acpuclock-7201.c 050dc76c…`, and Kconfig `b5b5b2f5…`, matching
+`PORTING_NOTES.md`.
+
+### Next single physical test and bounded iteration
+
+Full-file HCI logging was initially off (secure setting `null`, no file).
+After preserving the memory summary, the agent enabled only the HCI snoop
+switch through Development Settings. It now reads `1`; the readable
+`/sdcard/btsnoop_hci.log` starts with a valid 16-byte btsnoop v1/H4 header.
+No `adb root`, Bluetooth off/on, reboot, flash or address operation occurred.
+Bluetooth Settings was reopened. Evidence: `snoop-enabled-state.txt`,
+`v4-live-start.btsnoop`, saved private UI dumps. The pairing/idle measurements
+above precede this UI interaction and full-file logging.
+
+Next ask the owner for **one QCY music playback of 30 seconds**, then collect
+the full file, fresh audio/profile snapshots and bounded CPU/thread data.
+Restore logging through its switch and restore the original `null` secure
+setting after the capture; do not toggle Bluetooth merely to stop logging.
+HFP/SCO and Redmi are subsequent, separate physical steps, not a bundled call
+or pairing request now. Do not remove the successful QCY bond.
+
+One further corrective iteration remains after v4. Select a single change only
+when this capture justifies it, and prepare a hashed install ZIP with a separate
+rollback to the currently verified v4 HAL. Device installation/reboot remains
+the owner's action. If that one iteration cannot resolve the remaining
+Redmi/audio issues, mark those issues **parked**, retaining the working
+discovery/QCY baseline and the explicit evidence/open questions. No additional
+experimental build, baud change, kernel edit or address provisioning is
+authorized by this handoff.
