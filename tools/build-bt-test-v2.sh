@@ -34,7 +34,7 @@ docker run --rm \
   -e CCACHE_DIR=/srv/android/cm13/out/.ccache \
   -v /srv/android:/srv/android:ro \
   -v /srv/android/cm13/out:/srv/android/cm13/out \
-  -v "$task_artifacts/v3/bt_hardware.c:/srv/android/cm13/device/samsung/kylessopen/libbt-vendor/bt_hardware.c:ro" \
+  -v "$task_source_copy:/srv/android/cm13/device/samsung/kylessopen/libbt-vendor/bt_hardware.c:ro" \
   -w /srv/android/cm13 \
   cm13build:14.04 bash -lc \
   'set -e; source build/envsetup.sh && lunch cm_kylessopen-userdebug && mmm device/samsung/kylessopen/libbt-vendor -j2'

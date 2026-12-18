@@ -1649,3 +1649,13 @@ vsync, `pan_display`, SurfaceFlinger latency and thread `wchan`), USB mode
 selection (tracked in the separate USB conversation), and a USB-disconnected
 battery run remain open. No reboot, flash, partition write, encryption action
 or reset was performed.
+
+### V3 bind-mount correction
+
+The first invocation failed before Docker started because the bind source still
+used the obsolete `bt-fix/v3/bt_hardware.c` path after the persistent layout
+was moved to `bt-fix/build/v3/`. The helper now binds the exact regular file
+`~/kylessopen-artifacts/bt-fix/build/v3/bt_hardware.c`, checks its reviewed
+source hash before Docker, and fails clearly when the source, output directory,
+or original backup is absent. No build or device action occurred in the failed
+invocation.
