@@ -30,15 +30,32 @@ mismatch, while the claim that it explains all silence is provisional.
 Bluetooth CPU was 10.76% in the bounded playback sample. The new crash buffer
 was empty. Full snoop/USB were active; this is not a battery measurement.
 
-Snoop restoration through injected Settings touches failed: secure setting is
-still **1**, not restored to original null. Next physical step: owner turns
-off only “Bluetooth HCI araştırmayı etkinleştir” in Developer options and
-reports completion. Agent then restores original null and verifies logging
-stopped. Do not substitute a Bluetooth restart or root/ADB setting change.
+The owner switched HCI logging off. Secure value **0** was independently read,
+then its original **null** restored. The full 1,052,165-byte file remained
+byte-identical across at least five seconds and all 5,861 records parse.
+Restoration is **DOĞRULANDI**; Bluetooth stays ON. Private evidence:
+`playback/snoop-restoration.json` and `playback/snoop-restored.txt`.
 
-One corrective iteration remains, not yet built or installed. It must address
-transport capacity; routing alone cannot carry this SBC bitrate. Prepare one
-justified bounded RAM-only transport trial with current-vendor rollback, or
-park audio if none can be justified within the budget. Redmi/SCO remain open.
-No address provisioning, kernel change, target build, device flash/reboot, or
-unrelated USB/boot/widget work occurred.
+The final single corrective iteration is now **v5, prepared but uninstalled**:
+RAM-only UART bitrate 921600, retaining current parity/no-flow and all 74 PS
+keys. On failure it tries one bounded baseline recovery/reload at 115200.
+The old 5.5-s serial deadline applies. The real generated function passed
+ASan/UBSan fault injection; ARM vendor-module build passed with read-only /srv
+and one source bind. No live source or kernel edit occurred. Runtime baud,
+fallback and audible audio remain **TEST EDİLMEDİ**.
+
+Artifacts: `~/kylessopen-artifacts/bt-transport-v5/artifacts/`.
+
+| Before → after | Label | Evidence file | Rollback |
+| --- | --- | --- | --- |
+| No transport trial → install ZIP `a7ba2fd9…`, vendor payload `616befb9…` | **SADECE KAYNAKTA** (runtime); **DOĞRULANDI** (build/package) | `AUDIT.json`, `SHA256SUMS`, `../build/host-test.txt` | Separate v5 rollback ZIP `9334868d…` |
+| Original vendor rollback only → exact running-vendor backup `beab4278…` retained | **DOĞRULANDI** | `../backup/libbt-vendor.so.pre-v5`; ZIP payload equality | v5 rollback restores vendor only, keeps v4 HAL and PSR |
+
+Next physical step: owner installs v5 through TWRP and boots Android (required
+boots grouped in that one trial). Agent does not flash/reboot. First verify
+installed hashes and fast/fallback startup; ask for playback separately.
+If v5 does not resolve audio/Redmi, park remaining issues; no v6. Actual SCO
+audio remains open. Current phone files still equal vendor `beab4278…` and
+v4 HAL `150af9cd…`; build `out` now contains the uninstalled trial and must not
+be silently reused for a baseline ROM. No address operation, device install,
+reboot, or unrelated USB/boot/widget change occurred.

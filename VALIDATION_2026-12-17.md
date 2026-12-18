@@ -2106,3 +2106,98 @@ bounded, RAM-only transport trial with current-vendor rollback, or explicitly
 park audio if no justified trial can be prepared within the remaining budget.
 Redmi confirmation latency and bidirectional SCO audio remain separate open
 issues. Address provisioning remains out of scope because QCY pairing works.
+
+### Snoop restored and final UART-speed trial prepared
+
+The owner turned off the HCI switch. ADB independently read secure
+`bluetooth_hci_log=0`, then deleted that entry to restore its saved original
+`null` value. Two complete file reads separated by at least five seconds were
+identical: **1,052,165 bytes**, SHA-256
+`f165b8ef7cf3b3a78d5b1581d55ca68afb931f340ab5d18142134a8d62c96377`.
+All 5,861 records parse through the final byte. Bluetooth remains enabled,
+state 12. This supersedes the pending-restoration warnings above.
+Evidence: private `playback/snoop-restoration.json`, `snoop-restored.txt` and
+the two `hci-owner-off*.btsnoop` captures. No `adb root` or BT restart was used.
+
+The remaining single corrective iteration is now a prepared **v5 UART-speed
+trial**, not an installed fix. It changes only the transport speed target:
+after the existing 74-key 115200 PS startup, it writes `PSKEY_UART_BITRATE`
+(`0x01ea`) as two words `000e 1000` (921600) to **PSRAM store 0x0008**,
+waits for the checked BCCMD response and reliable ACK, requests a warm reset,
+waits 50 ms, and switches the host to `B921600` before BCSP establishment.
+The current working parity choice and no-flow-control setting are retained.
+Neither the protected PSR address nor UART_CONFIG_BCSP key is imported.
+This is distinct from the earlier unsuccessful combined 3-Mbaud/flow profile.
+
+Bitrate encoding follows the local CM11 reference's one `0x01ea` record,
+`002d c6c0 = 3000000`; only this non-address record was used for the private
+provenance note. Existing kernel source already handles 921600 baud; no
+kernel edit is needed. Generic BlueZ CONFIG_UART (`0x6802`) uses a different
+format and is **not** the command used by this trial.
+
+If the fast attempt fails, the code performs one existing rfkill recovery to
+115200 and reloads the baseline RAM profile without another fast attempt.
+The original 5.5-s shared serial deadline still applies. A failed or late
+baseline recovery can therefore fail BT enable; fallback is source-tested
+logic, not a guarantee that this controller will recover in time. There are
+no persistent controller writes or address-provisioning operations.
+
+Source is kept as
+`system-patches/0008-csr-uart-921600-ram-trial.patch`, applied only to the
+private build copy by `tools/build-bt-transport-v5.sh`. All seven unbound
+vendor source/header/makefile inputs matched the reviewed local copies;
+the old `/srv` `bt_hardware.c` was replaced only inside Docker by one read-only
+file bind. `mmm device/samsung/kylessopen/libbt-vendor -j2` completed in
+`cm13build:14.04`. The build log explicitly records a fresh bt_hardware.c
+compile, link and strip. No `/srv` source was edited and protected kernel
+hashes still match. Only `/srv/.../out` build products were written.
+
+The artifact build copy is SHA-256
+`1458359184c4adfab705b03029a086b56f1473bfba31866d5369a78d3776a10c`.
+Meaningful ASan/UBSan fault injection verifies the actual generated trial
+function's exact PSRAM key/value bytes, successful response-before-ACK with
+observed CSR reply type 1, both retained parity choices, rejected status,
+reset ACK timeout, silent BCSP link, termios failure and the shared deadline.
+The tests mock the hardware; physical baud switching, recovery and audio are
+**TEST EDİLMEDİ**. Test source: `tools/tests/bt-uart-trial.c`; private results:
+`~/kylessopen-artifacts/bt-transport-v5/build/host-test.txt`.
+
+Artifacts are under `~/kylessopen-artifacts/bt-transport-v5/artifacts/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `kylessopen-bt-transport-v5-install.zip` | `a7ba2fd9e8c0141c150d5bf813ee23c8efbe6ca8aa63ba2b6e38c838aff2e8e2` |
+| Trial `libbt-vendor.so`, 26,192 bytes | `616befb989e121b16d0040a9fc7fb49b250c1b4d3bf7a3a628fd19f7d4a20a3e` |
+| `kylessopen-bt-transport-v5-rollback.zip` | `9334868d7863658448c4f4fcfd4eeedf56207ebae9bb69826b9fdfdc80fa7424` |
+| Exact current-vendor rollback payload, 26,192 bytes | `beab4278819e0bf271ccf131fe8b45361b4efa87d36cdf084d0ef6e131f3d582` |
+
+Both ZIPs independently pass `unzip -t`, CRC, entry, updater-binary and payload
+checks. Both scripts start with `ui_print("NothingnessN");`, assert kylessopen,
+mount system, extract **only** `/system/lib/libbt-vendor.so`, set root:root,
+0644 and `u:object_r:system_file:s0`, unmount, and request manual reboot.
+They do not replace the working v4 `bluetooth.default.so`, alter the PSR,
+delete bonds/data, flash boot, or reboot automatically. This v5 rollback is
+different from the v4 HAL rollback; use the rollback for the file changed.
+Audit and manifests: artifact `AUDIT.json`, `SHA256SUMS`, build `unzip-*.txt`.
+
+Fresh post-build reads confirm the handset still has vendor `beab4278…` and
+HAL `150af9cd…`. No ZIP was pushed, installed or flashed, and no reboot was
+performed. The build's `out` vendor file is now the uninstalled v5 trial:
+do not mistake it for the live source or silently reuse it for a baseline ROM.
+The intended source must be rebuilt explicitly before a later full build.
+
+| Before → after | Label | Evidence file | Rollback |
+| --- | --- | --- | --- |
+| HCI logging remains enabled → switch off verified, original null restored, file unchanged across five seconds | **DOĞRULANDI** | `playback/snoop-restoration.json`; `playback/snoop-restored.txt` | Original state restored; keep raw capture private |
+| UART-speed trial absent → private-copy source, sanitizer test and ARM build pass | **SADECE KAYNAKTA** (runtime behavior); **DOĞRULANDI** (build/test) | v5 artifact `build/host-test.txt`, `build/build-v5.log`, `build/SOURCE-SHA256` | Discard only private trial outputs if desired; no live source to revert |
+| Original-only rollback inadequate → exact current-vendor rollback prepared and audited | **DOĞRULANDI** | v5 `artifacts/AUDIT.json`, `artifacts/SHA256SUMS`; pre-v5 device pull | v5 rollback ZIP `9334868d…`; restores vendor `beab4278…` while retaining v4 HAL |
+| Installed 115200 baseline → unchanged; 921600 operation and audible A2DP remain untested | **TEST EDİLMEDİ** | post-build phone file equality; owner test still required | If BT cannot enable or a new crash occurs after v5, request the v5 vendor rollback; preserve logs first |
+
+Next owner action is the v5 ZIP installation with the required recovery and
+Android boots, grouped into this one trial. The agent must not initiate a
+reboot or flash. After the owner returns, verify installed hashes and startup
+speed/fallback before asking for a separate QCY playback test. If this one
+iteration does not resolve the remaining audio/Redmi issues, record them as
+parked with the retained evidence; do not start a v6, provision an address or
+change the kernel. HFP audible routing remains untested while no suitable
+SIM-free client or SIM is available.

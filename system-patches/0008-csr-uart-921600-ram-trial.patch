@@ -1,0 +1,70 @@
+--- a/bt_hardware.c
++++ b/bt_hardware.c
+@@ -382,7 +382,35 @@
+     return 0;
+ }
+ 
+-static int ps_load_and_attach(void)
++/* One transport trial: the CM11 PSR encodes UART_BITRATE as high/low words.
++ * Write only that key to PSRAM, then reset and switch both ends together.
++ * Never import the PSR's address or UART_CONFIG_BCSP assignment. */
++static int uart_trial_921600(void)
++{
++    struct termios current;
++    if (tcgetattr(uart, &current)) return -1;
++    bool even_parity = !(current.c_cflag & PARODD);
++    const uint8 bitrate[] = {
++        0xea, 0x01,  /* PSKEY_UART_BITRATE */
++        0x02, 0x00,  /* two 16-bit words */
++        0x08, 0x00,  /* PSRAM only */
++        0x0e, 0x00, 0x00, 0x10  /* 0x000e1000 = 921600 */
++    };
++    uint16 status = 0;
++    if (bccmd_command(0x0002, CSR_VARID_PS, bitrate, sizeof(bitrate),
++            true, &status, PS_CMD_TIMEOUT_MS) < 0)
++        return -1;
++    if (bccmd_command(0x0002, CSR_VARID_WARM_RESET, NULL, 0, false,
++            &status, PS_RESET_TIMEOUT_MS) < 0)
++        return -1;
++    usleep(50000);
++    if (configure_uart(B921600, false, even_parity) || !link_establish())
++        return -1;
++    ALOGI("CSR UART trial v5: 921600/no-flow link established");
++    return 0;
++}
++
++static int ps_load_and_attach(bool try_fast_uart)
+ {
+     int err = load_psr(PS_CONFIG_PATH);
+     if (err > 0) return 0;
+@@ -411,7 +439,7 @@
+         }
+     }
+     ALOGI("PS load complete; BCSP link established at 115200/no-flow");
+-    return 0;
++    return try_fast_uart ? uart_trial_921600() : 0;
+ }
+ 
+ static bool recover_default_115200(void)
+@@ -520,15 +548,17 @@
+     if (running) return pair[0];
+     int64_t started = now_ms();
+     io_deadline = started + SERIAL_BUDGET_MS;
+-    ALOGI("CSR diagnostic v3: bounded PS loader, protected keys, 115200/no-flow");
++    ALOGI("CSR UART trial v5: bounded RAM-only 921600/no-flow");
+     uart = open(BT_HS_UART_DEVICE, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+     if (uart < 0 || configure_uart(B115200, false, false)) goto fail;
+     if (!link_establish()) goto fail;
+     ALOGI("BCSP link established");
+-    if (ps_load_and_attach() < 0) {
+-        ALOGE("PS load failed; power-cycling controller and continuing with defaults at 115200");
++    if (ps_load_and_attach(true) < 0) {
++        ALOGE("UART trial failed; power-cycling and restoring 115200 RAM profile");
+         if (!recover_default_115200()) goto fail;
+-        ALOGI("BCSP link established (defaults)");
++        /* One baseline reload, no second fast attempt; shared deadline applies. */
++        if (ps_load_and_attach(false) < 0) goto fail;
++        ALOGI("CSR UART trial v5: fallback 115200 RAM profile ready");
+     }
+     ALOGI("CSR serial ready after %lld ms", (long long)(now_ms() - started));
+     io_deadline = 0;
