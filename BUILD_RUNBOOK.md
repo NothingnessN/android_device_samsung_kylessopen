@@ -161,7 +161,9 @@ mkdir -p .repo/local_manifests
 $EDITOR .repo/local_manifests/trim.xml
 
 # 6 [no data] Validate names and count without fetching projects.
-repo manifest -o /tmp/resolved.xml && grep -c '<project ' /tmp/resolved.xml
+mkdir -p "$HOME/kylessopen-artifacts/build"
+repo manifest -o "$HOME/kylessopen-artifacts/build/resolved.xml" && \
+  grep -c '<project ' "$HOME/kylessopen-artifacts/build/resolved.xml"
 
 # 7 [data ~8-11 GiB, resumable] Sync. Rerun if interrupted.
 repo sync -c -j4 --no-tags --no-clone-bundle 2>&1 | tee /srv/android/sync.log
@@ -192,7 +194,7 @@ HANDOFF="$HOME/kylessopen-cm13"
 DUMP="$HOME/kylessopen-s7560"          # existing offline dump with system/ at its root
 RECORD=/srv/android/build-records/first-trial
 KERNEL_SRC="$TOP/kernel/samsung/kylessopen"
-CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
+CHECK="$HOME/kylessopen-artifacts/build/check-protected.sh"
 mkdir -p "$RECORD"
 
 # Read-only provenance check. Do not copy, clean, or replay into this checkout.
@@ -201,7 +203,7 @@ git -C "$KERNEL_SRC" rev-parse 'HEAD^{tree}'
 
 ```
 
-`$CHECK` was a `/tmp` path and may be gone after a reboot. Recreate it from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved) as shown in section 2 before building. Do not replace the device tree or kernel in the active baseline checkout as part of this handoff.
+The protected-hash helper and build records belong under `~/kylessopen-artifacts/`, never `/tmp`. Recreate the helper there from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved) as shown in section 2 before building. Do not replace the device tree or kernel in the active baseline checkout as part of this handoff.
 
 `SOURCE_SET_2026-12-17.md` records the platform snapshots and base commits.
 Replay them only in an isolated temporary clone at those base commits. Do not
@@ -229,16 +231,16 @@ The original baseline is `890f44ee69ce5bc5a9a46e8d2ab248931ef4d19d`, with tree `
 | `0005` Binder LSM | `a1025b1a` | `3abe328ae4e2edcc51a19d18b3f6a8d767162d57` |
 | `0006` CM13 defconfig | `6037f0eb` (now `843ead6e` on `cm13-port`) | `69f765c9cafc62df3898a6e07274ae10db059b70` |
 
-From the kernel root, run `sh /tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh ../../../PORTING_NOTES.md`. If it is missing, recreate it at that path from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved). Use it before replay, immediately after **every** kernel commit, and before building. Stop and report any mismatch to the owner. The three checks that passed during the static review are:
+From the kernel root, run `sh "$HOME/kylessopen-artifacts/build/check-protected.sh" ../../../PORTING_NOTES.md`. If it is missing, recreate it at that path from the [protected hash table](PORTING_NOTES.md#user-changes-must-be-preserved). Use it before replay, immediately after **every** kernel commit, and before building. Stop and report any mismatch to the owner. The three checks that passed during the static review are:
 
 | Kernel path | SHA-256 |
 | --- | --- |
 | `drivers/input/touchscreen/melfas_ts.c` | `af0cf04535d7de03f02ea54d9ab778c24ef1c416b1301c1fd39730241164da6f` |
-| `arch/arm/mach-msm/acpuclock-7201.c` | `bd64e5d55481615f86b4c17f8d41b769d39509261cb62bd5609976b336b44ed3` |
-| `arch/arm/mach-msm/Kconfig` | `3c0b03bdd3f570cd3b7088a2eb1fa4d6fadf1916dd1a411867d1f654b18f9506` |
+| `arch/arm/mach-msm/acpuclock-7201.c` | `050dc76caa746f97e258b1b1022aa9408706311bd607bbfc915937dd10749961` |
+| `arch/arm/mach-msm/Kconfig` | `b5b5b2f52822a7601145cf262279f149ad9fd7192b175febfa6a16cb08b15b6b` |
 
 ```bash
-CHECK=/tmp/opencode/kylessopen-stage3.LVTa8K/check-protected.sh
+CHECK="$HOME/kylessopen-artifacts/build/check-protected.sh"
 if [ ! -f "$CHECK" ]; then
     mkdir -p "$(dirname "$CHECK")" || exit 1
     cat > "$CHECK" <<'SH'

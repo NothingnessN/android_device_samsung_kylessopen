@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Package the v3 diagnostic BT build with the 115200/no-flow PS profile.
 
-Run on the host; reads /srv and writes only /tmp/opencode/bt-fix/artifacts.
+Run on the host; reads /srv and writes only ~/kylessopen-artifacts/bt-fix/artifacts.
 The original PSR is retained unchanged. Neither PSR nor binaries belong in git.
 """
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import zipfile
 
-BASE = Path('/tmp/opencode/bt-fix')
+BASE = Path(os.environ.get('KYLESSOPEN_ARTIFACTS', str(Path.home() / 'kylessopen-artifacts'))) / 'bt-fix'
 OUT = BASE / 'artifacts'
 SCRIPT = 'META-INF/com/google/android/updater-script'
 UPDATER = 'META-INF/com/google/android/update-binary'
@@ -23,6 +24,8 @@ def digest(data):
 
 
 def checked(path, expected):
+    if not path.is_file():
+        raise ValueError(f'Missing required input: {path}')
     data = path.read_bytes()
     if digest(data) != expected:
         raise ValueError(f'Unexpected input hash: {path}')
@@ -83,15 +86,15 @@ def main():
             raise ValueError('Expected v3 ARM32 library with the diagnostic marker')
     original = checked(BASE / 'backup/libbt-vendor.so.orig',
                        'e966c250a3729d9a867e0308c58f8fe8f9406ac5df2e46d3e69569f51edf7556')
-    reference = checked(OUT / PSR,
+    reference = checked(BASE / 'artifacts/PSConfig_7820_rev26.original.psr',
                         '783b4bac0e63e4d945e486985f81e89cc11cf8679445adccf954c49f32e4b599')
-    updater = checked(Path('/tmp/opencode/kylessopen-apn-data-artifacts/build/update-binary'),
+    updater = checked(BASE / 'build/update-binary',
                       'da4f75db55ab60d966bb0748b019d6021ab87adcc0397891dc1c054581044640')
-    # Retain all bytes except address, UART bitrate and UART flow assignments.
+    # Retain all bytes except the single address assignment.
     # The original reference remains unchanged; no address value is printed.
     lines = reference.splitlines(keepends=True)
     assignment = re.compile(rb'^\s*&([0-9a-fA-F]+)\s*=')
-    protected = {0x0001, 0x01ea, 0x01bf}
+    protected = {0x0001}
     removed = []
     kept = []
     for line in lines:
@@ -100,14 +103,14 @@ def main():
             removed.append(int(match[1], 16))
         else:
             kept.append(line)
-    if len(removed) != 3 or set(removed) != protected:
-        raise ValueError('Expected exactly the address, bitrate and flow assignments')
+    if len(removed) != 1 or set(removed) != protected:
+        raise ValueError('Expected exactly one PSKEY_BDADDR assignment')
     filtered = b''.join(kept)
     active = re.findall(rb'^\s*&[0-9a-fA-F]+\s*=', filtered, re.M)
-    if len(active) != 74:
-        raise ValueError('Expected 74 remaining PS assignments')
+    if len(active) != 76:
+        raise ValueError('Expected exactly 76 remaining PS assignments')
     OUT.mkdir(parents=True, exist_ok=True)
-    derivative = OUT / 'PSConfig_7820_rev26.v2-115200.psr'
+    derivative = OUT / 'PSConfig_7820_rev26.v3-no-bdaddr.psr'
     derivative.write_bytes(filtered)
     outputs = []
     if built is not None:

@@ -1581,8 +1581,9 @@ bash /home/nothingnessn/kylessopen-cm13/tools/build-bt-test-v3.sh
 
 It reuses the read-only-source/out-writable Docker helper and packages only a
 library containing the v3 diagnostic marker. After the user build, output is
-`/tmp/opencode/bt-fix/artifacts/kylessopen-libbt-vendor-v3-diagnostic-install.zip`.
-The PS profile remains the same 74-key derivative `0f1c4f89...`. The v3
+`~/kylessopen-artifacts/bt-fix/artifacts/kylessopen-libbt-vendor-v3-diagnostic-install.zip`.
+The v3 PS profile is a separate 76-key derivative created by removing only the
+BDADDR assignment; the v2 74-key profile `0f1c4f89...` is not reused. The v3
 rollback is already available at the same directory as
 `kylessopen-libbt-vendor-v3-diagnostic-rollback.zip`, hash `707397e6...`,
 restoring exact original `e966c250...` and deleting PSR. No old original backup
@@ -1597,3 +1598,54 @@ wire validation or RF settings. Runtime fix remains **TEST EDİLMEDİ**.
 | Discovery empty in UI → five accepted/completed HCI inquiries, zero result events | **DOĞRULANDI** (capture); RF/PS root cause **TEST EDİLMEDİ** | Private CM13 HCI memory summary; sanitized metadata decoder | Analysis only, no device change |
 | Event-mask setup assumed compatible → controller rejects it with status 0x12 | **DOĞRULANDI** (status); effect on discovery **TEST EDİLMEDİ** | HCI Command Complete opcode 0x0c01 | No mask change made |
 | PS timeout lacks protocol context → bounded header/ACK diagnostics in v3 | **SADECE KAYNAKTA**; target build/result **TEST EDİLMEDİ** | bt_hardware.c; ASan/UBSan host tests; v3 build/package helper | Original-library rollback, hash 707397e6... |
+
+## 2026-12-18 persistent artifact recovery and BT v3 handoff
+
+All newly created host artifacts, backups, ZIPs and references are stored under
+`~/kylessopen-artifacts/`; `/tmp` is not an artifact location. The old
+`/tmp/opencode` paths in earlier dated sections are historical and superseded
+by this record. No PSR or binary was added to Git.
+
+| Item | Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- | --- |
+| Original `libbt-vendor.so` | Missing temporary backup → recovered from kylessopen `target_files_intermediates` at SHA-256 `e966c250a3729d9a867e0308c58f8fe8f9406ac5df2e46d3e69569f51edf7556` | **DOĞRULANDI** | `~/kylessopen-artifacts/SHA256SUMS.recovered`; `bt-fix/backup/libbt-vendor.so.orig` | BT rollback ZIP restores this exact file and removes the PSR |
+| Original `libgui.so` | Missing temporary backup → recovered from the same target-files set at SHA-256 `c58686ea532ac0ff682e6941f887db1f44270e023334bb2252144a3221be065d` | **DOĞRULANDI** | `~/kylessopen-artifacts/SHA256SUMS.recovered`; `libgui/libgui.so.orig` | libgui rollback ZIP restores this exact file |
+| APN rollback input | Unpatched CM13 target-files XML → SHA-256 `4f85c0f99b47dedb5637d60d658b2d79c290116b13c3f83d41ef21c2080e34a8` | **DOĞRULANDI** | `~/kylessopen-artifacts/apn/apns-conf.xml.orig` | APN rollback restores original system XML; TelephonyProvider rebuilds its database |
+| Phone ZIP copies | Five existing APN/libgui/USB/BT ZIPs → pulled into persistent `phone-zips`; each digest matches the previously recorded ZIP digest | **DOĞRULANDI** | `~/kylessopen-artifacts/phone-zips/` and `rollback-artifacts/SHA256SUMS` | Existing phone packages retained as evidence copies |
+| Rollback ZIP set | Four missing ZIPs → BT, APN, libgui and USB accessory rollback ZIPs regenerated with `ui_print("NothingnessN");` | **DOĞRULANDI** (package integrity) | `~/kylessopen-artifacts/rollback-artifacts/SHA256SUMS` | Separate ZIP per change; no device install performed |
+| BT reference source | Missing local copy → BlueZ 4.99 `hciattach.c` and `tools/csr.h` restored under `bt-ref/`; CM11 device behavior provenance retained | **GEÇİCİ DOĞRULANDI** | `~/kylessopen-artifacts/bt-ref/{PROVENANCE.md,SHA256SUMS}` | Reference-only; not installed or committed |
+| Backup automation | None → `tools/backup-artifacts.sh` archives artifact and evidence roots and writes an archive checksum | **SADECE KAYNAKTA** | `tools/backup-artifacts.sh` | Run after every important ZIP generation |
+
+The APN rollback XML is the unpatched build input; its hash differs from the
+patched APN XML inside the phone's install ZIP by design. The phone USB
+accessory ZIP includes the verified `update-binary`.
+
+The v3 build script now bind-mounts reviewed source from the persistent artifact
+root, checks the original backup and source hashes, and packages a PSR derivative
+only after removing exactly one BDADDR assignment; 76 active PS assignments
+must remain. The user's single Docker build command is:
+
+```bash
+bash "$HOME/kylessopen-cm13/tools/build-bt-test-v3.sh"
+```
+
+The build output is newer than `/srv/android/cm13` source while the reviewed
+file is bind-mounted. This stale-artifact risk remains until the reviewed source
+is applied to a trial source tree and rebuilt normally. No PSROM/NV/flash write
+is involved.
+
+For a later bounded trace, log only BCSP frame length, SLIP framing/escape
+counts, channel, reliability sequence, ACK and CRC validity; never log payload
+bytes. Compare sync/conf, retransmission and ACK handling with BlueZ 4's BCSP
+path. If v3 cannot distinguish framing from controller behavior, park Bluetooth
+and retain the known ON/default fallback rather than making another loader
+change.
+
+The current read-only libgui follow-up found no SIGSEGV in the bounded logcat
+window, while `min undequeued buffer count`, failed dequeue and unknown-buffer
+messages remain present. Long-term Dropbox/tombstone monitoring is still
+required. APN is installed and working per the owner's report. UI latency (HW
+vsync, `pan_display`, SurfaceFlinger latency and thread `wchan`), USB mode
+selection (tracked in the separate USB conversation), and a USB-disconnected
+battery run remain open. No reboot, flash, partition write, encryption action
+or reset was performed.
