@@ -2205,29 +2205,34 @@ SIM-free client or SIM is available.
 ## 2026-12-18: legacy USB boot and app-widget package audit
 
 The four legacy MTP/PTP init actions are committed in source (`f38a8ba`), but
-their ramdisk is not installed. The standalone app-widget feature XML and
-`device.mk` copy rule are prepared; the install and rollback ZIPs are also not
-installed. No device partition or `/system` file was written by this audit.
+their ramdisk is not installed. In the owner's current TWRP session, the widget
+install ZIP reported success. The boot install ZIP then failed before its first
+boot-partition write; the current boot hash remains the original image. Android
+has not rebooted, so neither widget service startup nor USB runtime behavior is
+verified. The owner already created a TWRP Boot backup, confirmed in
+`/tmp/recovery.log`.
 
 | Before → after | Label | Evidence | Rollback |
 | --- | --- | --- | --- |
 | USB legacy modes had no init actions → four source actions; 12 MiB patched boot package independently checked | **DOĞRULANDI** (package); **SADECE KAYNAKTA** (device runtime) | `device/samsung/kylessopen/patches/USB_LEGACY_VALIDATION.md`; `~/kylessopen-artifacts/usb-boot-20261218/evidence/boot-verification.json` | TWRP Boot backup and guarded boot rollback ZIP |
-| No app-widget feature/service → feature XML and product copy rule prepared, ZIP install not run | **SADECE KAYNAKTA** | `device.mk`, `configs/permissions/android.software.app_widgets.xml`, widget ZIP audit | Separate widget rollback ZIP deletes the XML |
-| Existing boot image `9a052e64…` → expected patched image `07cb3689…`; sandbox install/rollback succeeded, wrong-hash/failed-backup cases aborted without target changes | **DOĞRULANDI** (sandbox only) | `~/kylessopen-artifacts/usb-boot-20261218/audit-sandbox/`; artifact `SHA256SUMS` | Boot rollback requires current patched-image hash; otherwise restore TWRP Boot backup |
+| No app-widget feature/service → TWRP reported widget ZIP success; runtime awaits reboot | **GEÇİCİ DOĞRULANDI** | Private `/tmp/recovery.log`; feature XML and widget ZIP | Separate widget rollback ZIP deletes the XML |
+| Old boot ZIP stopped at renamed BusyBox `awk`; boot hash remains `9a052e64…` → corrected ZIP invokes `/tmp/busybox`, expected image `07cb3689…` | **DOĞRULANDI** (failure diagnosis and read-only hash); corrected package runtime **TEST EDİLMEDİ** | Private recovery log; `~/kylessopen-artifacts/usb-boot-20261218/audit-sandbox-busybox-fix-v2/`; `SHA256SUMS` | Corrected rollback requires patched hash; if unexpected, restore existing TWRP Boot backup |
 
-The four package SHA-256 values and detailed script review are in
-`USB_LEGACY_VALIDATION.md`. The recovery BusyBox applet-name table contains
-every used applet (`awk`, `sha256sum`, `dd`, `mkdir`, `date`, `sync`, `cat`).
-The host sandbox used regular files under the artifact directory; it never
-opened a real block device. The boot ZIP checks device identity, recovery fstab,
-partition device number and size, current hash, and payload hash. It verifies
-the saved boot backup before writing and does not reboot automatically. The
-rollback ZIP expects the patched hash.
+The corrected boot ZIP hashes, failure diagnosis and detailed script review
+are in `USB_LEGACY_VALIDATION.md`. The first ZIP extracted a valid BusyBox but
+invoked it as `/tmp/kylessopen-usb-boot-busybox`; this recovery's dispatcher
+requires the executable basename `busybox`. It stopped at `awk` before checking
+the partition. Read-only TWRP checks after failure show boot hash
+`9a052e6406b1ef2f707e56159e99c3975dc5f430b51fefab439501b4d03c6e05` and no
+boot-backup directory created by the ZIP. The corrected packager extracts to
+`/tmp/busybox`. The new ZIPs pass sandbox install/rollback and abort cases using
+regular files only; no real block device was used in sandbox tests. Their
+guarded boot and verified-backup behavior is unchanged.
 
-Installation still requires the owner: TWRP **Backup → Boot** first; ensure
-both rollback and both install ZIPs are on the phone; install widget ZIP, then
-boot ZIP, then reboot once. The phone currently has not been tested with either
-new ZIP. After the owner reports Android booted, verify appwidget Binder/feature,
+The TWRP Boot backup is already present. The owner should replace the old boot
+install and rollback ZIPs on the phone with corrected versions, install the
+corrected boot ZIP, then reboot once; the widget ZIP has already reported
+success. After the owner reports Android booted, verify appwidget Binder/feature,
 physical widget addition, MTP/PTP properties and computer enumeration, and new
 application crashes. RSA authorization, revoke-authorizations, and cable-replug
 tests remain gated on the owner's later approval after MTP works.

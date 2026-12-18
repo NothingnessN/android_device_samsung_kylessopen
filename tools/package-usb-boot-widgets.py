@@ -42,7 +42,7 @@ def main():
         payload_hash = sha(payload)
         script = '''#!/sbin/sh
 set -eu
-bb=/tmp/kylessopen-usb-boot-busybox
+bb=/tmp/busybox
 target=/dev/block/mmcblk0p8
 [ -b "$target" ]
 [ "$(cat /sys/class/block/mmcblk0p8/dev)" = 179:8 ]
@@ -75,8 +75,8 @@ backup=/sdcard/kylessopen-boot-backups/boot-$current-$("$bb" date +%Y%m%dT%H%M%S
         edify = '''ui_print("NothingnessN");
 assert(getprop("ro.product.device") == "kylessopen");
 ui_print("Verified target required: /dev/block/mmcblk0p8 (boot, 12 MiB)");
-assert(package_extract_file("busybox", "/tmp/kylessopen-usb-boot-busybox"));
-set_metadata("/tmp/kylessopen-usb-boot-busybox", "uid", 0, "gid", 0, "mode", 0755);
+assert(package_extract_file("busybox", "/tmp/busybox"));
+set_metadata("/tmp/busybox", "uid", 0, "gid", 0, "mode", 0755);
 assert(package_extract_file("boot.img", "/tmp/kylessopen-usb-boot-payload.img"));
 assert(package_extract_file("flash-boot.sh", "/tmp/kylessopen-usb-flash-boot.sh"));
 assert(run_program("/sbin/sh", "/tmp/kylessopen-usb-flash-boot.sh") == 0);

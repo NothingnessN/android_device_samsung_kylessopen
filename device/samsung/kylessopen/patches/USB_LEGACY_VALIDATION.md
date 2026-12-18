@@ -79,8 +79,8 @@ directory's `SHA256SUMS`:
 
 | Package | SHA-256 | Expected current boot hash | Rollback target |
 | --- | --- | --- | --- |
-| USB boot install | `c6f57a076fb18ce0cecdc7ae0693055487d362801dc59673fb023ab8536121b5` | Original partition `9a052e64…` | Patched ramdisk image |
-| USB boot rollback | `682a00b889879150418b7e44cc653ee4241bd6570ea0812466c13285ca81a813` | Patched image `07cb3689…` | Original partition |
+| USB boot install (corrected) | `3b5c531906e41a6f490f6af32125fd1cf4affc678427df77d2d8cf4765fa1e10` | Original partition `9a052e64…` | Patched ramdisk image |
+| USB boot rollback (corrected) | `1694424b3f6169ef5cb623762ea0288470b909421666523e3db765a9af827796` | Patched image `07cb3689…` | Original partition |
 | App widgets install | `5fb9ce61a58fa78125228062da7d5d2e4925adfa8364c19208098592fe053548` | kylessopen product | Adds feature XML |
 | App widgets rollback | `41aa92fc5d37d0e5227bd5337670926b1ac499912477d5ddc5aa879194486d9a` | kylessopen product | Deletes feature XML |
 
@@ -100,6 +100,27 @@ Host-side sandbox runs exercised install and rollback with regular files under
 expected payload; a wrong current hash and a simulated failed backup write
 aborted without changing the target. No real block device was opened or
 modified. **DOĞRULANDI (static/package/sandbox); device installation TEST EDİLMEDİ.**
+
+### Recovery error and corrected BusyBox invocation
+
+The first boot ZIP attempt stopped before any boot-partition write. TWRP logged
+`kylessopen-usb-boot-busybox: applet not found` on the first `awk` invocation;
+the packaged multi-call binary was executed under a non-`busybox` basename, so
+its applet dispatcher did not recognize the command. The widget ZIP had already
+reported success. Read-only checks after the failure show boot partition hash
+still `9a052e6406b1ef2f707e56159e99c3975dc5f430b51fefab439501b4d03c6e05` and no
+`/sdcard/kylessopen-boot-backups/` directory; there was no boot write.
+
+The packager now extracts and invokes the same recovery BusyBox as
+`/tmp/busybox`, preserving the dispatcher basename. TWRP's `/sbin/busybox`
+successfully ran both `awk` and `sha256sum`; `dd` reports support for
+`conv=fsync`. The corrected install and rollback ZIPs pass `unzip -t`, payload
+and updater checks, and basename-aware sandbox cases for install, rollback,
+wrong-hash abort, and failed-backup abort. Corrected hashes are in the table
+above and `SHA256SUMS`; the earlier boot ZIP hashes are superseded. The corrected
+ZIPs have not been installed. The owner's current TWRP session can install the
+corrected boot install ZIP, then reboot once; keep the corrected rollback ZIP
+available on the phone.
 
 ## Display pipeline follow-up, 2026-12-18
 
