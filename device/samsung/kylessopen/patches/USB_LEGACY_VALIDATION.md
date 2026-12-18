@@ -135,13 +135,17 @@ estimate a steady panel refresh rate. Captures are retained privately under
 
 Source review confirms the NT35510 Hydis WVGA panel is configured for DSI video
 mode and `frame_rate = 60 /* FIXME */`. The video update path waits on the
-MDP-DMA completion and ignores the killable-wait result. The panel's 60 value
-feeds display timing setup; the FIXME means physical timing was not qualified,
-not that it directly imposes a software frame cap. Changing the legacy display
-build flag to request hardware vsync is feasible to compile, but this target has
-no HWC and the kernel's MDP vsync callback itself comments that GPIO interrupt
-timing was inaccurate. Treat enabling framework hardware vsync as a risky
-experiment requiring a build, boot and matched frame-latency test.
+MDP-DMA completion and ignores the killable-wait result. `mipi_dsi.c` uses
+`mipi.frame_rate` to estimate the DSI clock only when the panel `clk_rate` is
+zero; this panel supplies `clk_rate = 499000000`, so that fallback is bypassed.
+`msm_fb.c` also exports the 60 value in `var->reserved[4]`. Therefore the FIXME
+does not establish a 60-fps software cap or prove that changing the value would
+improve composition. It marks the panel rate as unqualified; physical refresh
+and DSI timing still need measurement. Changing the legacy display build flag
+to request hardware vsync is feasible to compile, but this target has no HWC
+and the kernel's MDP vsync callback itself comments that GPIO interrupt timing
+was inaccurate. Treat enabling framework hardware vsync as a risky experiment
+requiring a build, boot and matched frame-latency test.
 
 | Before → after | Label | Evidence | Rollback |
 | --- | --- | --- | --- |

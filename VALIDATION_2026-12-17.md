@@ -2257,9 +2257,14 @@ commands were slow. Thread `wchan` snapshots mostly showed `ep_poll` and
 `futex_wait`; they do not rule out brief kernel waits.
 
 Source review shows NT35510 Hydis WVGA in DSI video mode with
-`frame_rate = 60 /* FIXME */`. `mdp_dsi_video_update()` waits for MDP DMA
-completion; the wait result is ignored. This establishes a pipeline-wait
-candidate, not a proven root cause. The existing launcher p50/p90 is
+`frame_rate = 60 /* FIXME */` and an explicit `clk_rate = 499000000`.
+`mipi_dsi.c` uses `frame_rate` for clock estimation only when `clk_rate` is
+zero, so that fallback is bypassed here; `msm_fb.c` exports the 60 value in
+`var->reserved[4]`. The FIXME does not establish a 60-fps software cap or show
+that editing the value would improve composition; physical panel timing still
+needs measurement. `mdp_dsi_video_update()` waits for MDP DMA completion and
+ignores the wait result. This establishes a pipeline-wait candidate, not a
+proven root cause. The existing launcher p50/p90 is
 84.21/95.04 ms and sampled app threads did not saturate. Current evidence
 therefore favors GLES/display-pipeline cost over an application CPU ceiling;
 the split among Adreno render cost, MDP/DMA waiting, and physical panel timing
