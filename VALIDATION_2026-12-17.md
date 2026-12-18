@@ -2201,3 +2201,114 @@ iteration does not resolve the remaining audio/Redmi issues, record them as
 parked with the retained evidence; do not start a v6, provision an address or
 change the kernel. HFP audible routing remains untested while no suitable
 SIM-free client or SIM is available.
+
+## 2026-12-18: legacy USB boot and app-widget package audit
+
+The four legacy MTP/PTP init actions are committed in source (`f38a8ba`), but
+their ramdisk is not installed. The standalone app-widget feature XML and
+`device.mk` copy rule are prepared; the install and rollback ZIPs are also not
+installed. No device partition or `/system` file was written by this audit.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| USB legacy modes had no init actions → four source actions; 12 MiB patched boot package independently checked | **DOĞRULANDI** (package); **SADECE KAYNAKTA** (device runtime) | `device/samsung/kylessopen/patches/USB_LEGACY_VALIDATION.md`; `~/kylessopen-artifacts/usb-boot-20261218/evidence/boot-verification.json` | TWRP Boot backup and guarded boot rollback ZIP |
+| No app-widget feature/service → feature XML and product copy rule prepared, ZIP install not run | **SADECE KAYNAKTA** | `device.mk`, `configs/permissions/android.software.app_widgets.xml`, widget ZIP audit | Separate widget rollback ZIP deletes the XML |
+| Existing boot image `9a052e64…` → expected patched image `07cb3689…`; sandbox install/rollback succeeded, wrong-hash/failed-backup cases aborted without target changes | **DOĞRULANDI** (sandbox only) | `~/kylessopen-artifacts/usb-boot-20261218/audit-sandbox/`; artifact `SHA256SUMS` | Boot rollback requires current patched-image hash; otherwise restore TWRP Boot backup |
+
+The four package SHA-256 values and detailed script review are in
+`USB_LEGACY_VALIDATION.md`. The recovery BusyBox applet-name table contains
+every used applet (`awk`, `sha256sum`, `dd`, `mkdir`, `date`, `sync`, `cat`).
+The host sandbox used regular files under the artifact directory; it never
+opened a real block device. The boot ZIP checks device identity, recovery fstab,
+partition device number and size, current hash, and payload hash. It verifies
+the saved boot backup before writing and does not reboot automatically. The
+rollback ZIP expects the patched hash.
+
+Installation still requires the owner: TWRP **Backup → Boot** first; ensure
+both rollback and both install ZIPs are on the phone; install widget ZIP, then
+boot ZIP, then reboot once. The phone currently has not been tested with either
+new ZIP. After the owner reports Android booted, verify appwidget Binder/feature,
+physical widget addition, MTP/PTP properties and computer enumeration, and new
+application crashes. RSA authorization, revoke-authorizations, and cable-replug
+tests remain gated on the owner's later approval after MTP works.
+
+## 2026-12-18: Settings crash watch and display pipeline
+
+The ten-minute `settings-watch-20261218` run recorded eleven libgui reads, all
+SHA-256 `4a3d921651d1e3448af983134ee53f8b0f125f2f03bd84b878ab89a3b01bc1d1`.
+No tombstone digest appeared after the initial baseline and the streamed log
+contained no new non-Bluetooth fatal signature. The first snapshot includes
+older cumulative Dropbox records for Settings and Trebuchet RenderThread
+SIGSEGVs and an older Browser crash; it also includes Bluetooth SIGABRTs, which
+are excluded from this Settings review. These old records are not new crashes
+from the watch interval.
+
+The live panel reports `480x800`, three virtual framebuffer pages, MIPI DSI
+command-panel type, and a 60.000002 fps SurfaceFlinger configuration. Panel
+debugfs reads `vsync_enable=1`, `hw_vsync_mode=1`, notifier period 0, while
+SurfaceFlinger reports both framework hardware and software vsync disabled.
+Eight synthetic Settings swipes completed after a USB cable replug. The
+SurfaceFlinger latency ring had 29 usable timestamps; intervals are noisy and
+not a continuous-drawing benchmark. Timed interrupt samples varied from zero in
+a quiet five-second interval to 39 MDP / 38 framebuffer updates in another
+five-second interaction window. A later eight-swipe sequence produced only
+seven MDP/MIPI_DSI/frame-count increments over 13.50 seconds because host ADB
+commands were slow. Thread `wchan` snapshots mostly showed `ep_poll` and
+`futex_wait`; they do not rule out brief kernel waits.
+
+Source review shows NT35510 Hydis WVGA in DSI video mode with
+`frame_rate = 60 /* FIXME */`. `mdp_dsi_video_update()` waits for MDP DMA
+completion; the wait result is ignored. This establishes a pipeline-wait
+candidate, not a proven root cause. The existing launcher p50/p90 is
+84.21/95.04 ms and sampled app threads did not saturate. Current evidence
+therefore favors GLES/display-pipeline cost over an application CPU ceiling;
+the split among Adreno render cost, MDP/DMA waiting, and physical panel timing
+remains **TEST EDİLMEDİ**. A flat continuous-drawing workload was unavailable.
+
+| Before → after | Label | Evidence | Rollback |
+| --- | --- | --- | --- |
+| `TARGET_NO_HW_VSYNC=true`, no HWC → unchanged; runtime still has framework vsync disabled | **DOĞRULANDI** | `BoardConfig.mk`, live SurfaceFlinger/debugfs | No change |
+| Slow launcher frames → Settings swipe produced an incomplete/noisy latency ring; no attributable improvement claimed | **GEÇİCİ DOĞRULANDI** | `~/ky-evidence/display-followup-20261218/`; earlier `qs-black-launcher-gfxinfo-1380.txt` | No runtime change |
+| Panel timing source `60 /* FIXME */` → unchanged; timing qualification open | **SADECE KAYNAKTA** | `mipi_NT35510_video_hydis_wvga_pt.c:357`; `mdp_dma_dsi_video.c` | No change |
+
+Best next steps by risk/reward: (1) repeat matched scrolling and continuous-draw
+SurfaceFlinger/interrupt/wchan capture when ADB remains responsive; (2) qualify
+the existing 60 Hz NT35510 timing before changing it; (3) only with explicit
+approval, build a `TARGET_NO_HW_VSYNC=false` trial and compare frame pacing,
+teardown, suspend/resume, and panel stability. No kernel or boot-image change
+was made or prepared.
+
+### Follow-up playback capture
+
+The owner reopened the audio diagnosis. A new bounded playback capture is
+retained privately in `~/ky-evidence/bt-v5-audio-20261218/followup-20261218/live/`.
+The log shows A2DP starting successfully, an active track on output `0x80`,
+player speed `1.000000`, and 44100 Hz. Between the before/after log snapshots,
+**229 additional** `TX queue buffer count 5/4` warnings appear over
+16.32 seconds (18:36:28.425–18:36:44.745). The same source path deletes older
+queued audio under this condition, so the backpressure/drop mechanism is
+reproduced during active A2DP. No UNDERFLOW, Audio Congestion, or fatal-signal
+entries appear in this capture. The first TX timer diagnostic reports a large
+delta because its static previous timestamp starts at zero; source inspection
+shows this is the timer's first invocation and it does not establish a stall.
+Across the full active interval, there are 629 queue warnings from
+18:36:03.825 to 18:36:44.745 (40.92 seconds); the 229 figure above is the
+increment between the two snapshots.
+
+Source review in `device/samsung/kylessopen/libbt-vendor/ubcsp.c:537,802`
+finds that the BCSP layer explicitly has a reliable window size of one:
+another reliable packet waits for the current packet's ACK. This makes
+serial/ACK pacing a plausible source of the downstream backpressure. It is
+not proven by these logs: they contain no synchronized BCSP ACK/retry or UART
+queue timing, and the runtime 921600-versus-115200 startup branch was not
+retained. The established diagnosis remains the A2DP TX queue dropping old
+audio under sustained backpressure.
+
+The HCI summary covers a 1,942-second in-memory window and includes 3,609
+Number Of Completed Packets events (910 completed ACL packets in its final
+10 seconds). Because ACL payloads are omitted, this still cannot establish
+RTP continuity or successful remote playout. The new CPU snapshot requested
+obsolete PID 2208, absent on the device, so it provides no Bluetooth CPU
+measurement. Playback was left paused after capture. No device setting,
+service, binary, kernel or address was changed; raw logs and address-bearing
+captures remain outside Git.
