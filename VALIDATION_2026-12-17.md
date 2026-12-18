@@ -2280,8 +2280,8 @@ Best next steps by risk/reward: (1) repeat matched scrolling and continuous-draw
 SurfaceFlinger/interrupt/wchan capture when ADB remains responsive; (2) qualify
 the existing 60 Hz NT35510 timing before changing it; (3) only with explicit
 approval, build a `TARGET_NO_HW_VSYNC=false` trial and compare frame pacing,
-teardown, suspend/resume, and panel stability. No kernel or boot-image change
-was made or prepared.
+teardown, suspend/resume, and panel stability. No display-specific kernel or
+boot-image change was made or prepared.
 
 ### Follow-up playback capture
 

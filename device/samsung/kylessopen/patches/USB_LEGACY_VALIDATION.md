@@ -170,4 +170,5 @@ Best next steps by risk/reward:
    change `frame_rate` based only on the FIXME comment.
 3. **High risk / uncertain gain:** build a separate `TARGET_NO_HW_VSYNC=false`
    trial and compare matched frame pacing, teardown, suspend/resume, and panel
-   stability. No kernel or boot-image change is approved or prepared.
+   stability. No display-specific kernel or boot-image change is approved or
+   prepared.
