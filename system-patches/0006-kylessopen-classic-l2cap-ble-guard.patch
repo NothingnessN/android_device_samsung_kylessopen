@@ -1,14 +1,6 @@
---- a/system/bt/stack/l2cap/l2c_utils.c
-+++ b/system/bt/stack/l2cap/l2c_utils.c
-@@ -95,4 +95,3 @@
-             p_lcb->is_bonding      = is_bonding;
- #if (BLE_INCLUDED == TRUE)
-             p_lcb->transport       = transport;
+--- a/system/bt/stack/l2cap/l2c_utils.c	2026-12-18 12:54:32.448815025 +0300
++++ b/system/bt/stack/l2cap/l2c_utils.c	2026-12-18 12:54:32.434285675 +0300
+@@ -98 +97,0 @@
 -            p_lcb->tx_data_len     = controller_get_interface()->get_ble_default_data_packet_length();
-@@ -99,5 +98,6 @@
-             if (transport == BT_TRANSPORT_LE)
-             {
+@@ -101,0 +101 @@
 +                p_lcb->tx_data_len = controller_get_interface()->get_ble_default_data_packet_length();
-                 l2cb.num_ble_links_active++;
-                 l2c_ble_link_adjust_allocation();
-             }
