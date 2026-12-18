@@ -1701,3 +1701,155 @@ for the PS SET path while retaining channel, header, length, sequence, varid,
 acknowledgement, and status checks. The source hash guard was updated for this
 reviewed change. A new library build and physical test are required; no device
 write, reboot, or flash was performed during capture.
+
+## 2026-12-18 USB mode selection: init gap and measured launcher comparison
+
+The user reports new debugging-connected and USB-charging notifications after
+installing the accessory XML, intermittent Settings termination on USB mode
+selection, and selections reverting. No debugging toggle, authorization
+revocation or cable reconnection was performed during this investigation.
+
+### Crash capture and its limits
+
+`usb-mode-selection-logcat-1380.txt` preserves the all-buffer dump obtained
+after the user selected MTP and PTP. The earlier command was `adb logcat -c`;
+no continuous logger was actually started. The dump includes older boot/event
+records, so it must not be described as a fully clean, continuously recorded
+capture. A time-filtered excerpt is `usb-selection-relevant-excerpt.txt`.
+
+At 11:57:22 and 11:57:26, the activity is
+`com.android.settings/.deviceinfo.UsbModeChooserActivity`; it finishes with
+`app-request`, as its click listener does at lines 129–132. There is no
+`FATAL EXCEPTION`, AndroidRuntime stack trace or matching Settings/native
+crash at those timestamps. The captured chooser does log buffer starvation,
+failed dequeue and `EGL_BAD_ALLOC`; this is evidence of a graphics error,
+not proof of a Java null-service crash. Settings PID 2087 survives both
+choices. SystemUI is not recorded crashing in that interval.
+
+The Java crash DropBox retains the earlier
+`DevelopmentSettings.onClick(DevelopmentSettings.java:2259)` null
+`IUsbManager.clearUsbDebuggingKeys()` failure from December 17. Native
+DropBox also retains older Settings RenderThread SIGSEGVs at `0xeaffffbe`,
+`eglsubAndroid.so+0x2ff3`, `eglFreeSurface+116`, `eglDestroySurface`; those
+records precede this selection capture. The existing Surface dequeue
+error-path defect and prepared guard are documented above. They are a
+plausible separate graphics cause, but the intermittent USB chooser crash
+cannot be assigned a source line from this capture. No speculative Settings
+null-check patch was added for that unobserved crash.
+
+### USB request chain and prepared source fix
+
+`UsbModeChooserActivity` calls `UsbBackend.setMode()`;
+`UsbBackend.java:96–104` requests MTP/PTP and unlocks data. `UsbManager.java:498`
+calls the Binder method; `UsbService.java:290–300` enforces `MANAGE_USB` and
+forwards the request. Logcat proves both requests reach UsbDeviceManager:
+
+```text
+11:57:22.687 Setting USB config to mtp,adb
+11:57:23.755 waitForState(mtp,adb) FAILED: got none
+11:57:23.755 Failsafe 1: Restoring previous USB functions.
+11:57:26.094 Setting USB config to ptp,adb
+11:57:27.109 waitForState(ptp,adb) FAILED: got none
+11:57:27.109 Failsafe 1: Restoring previous USB functions.
+```
+
+`UsbDeviceManager.java:436–456` writes `sys.usb.config` and waits about one
+second for matching `sys.usb.state`; lines 545–550 first request `none`,
+then the target. Lines 508–511 restore the previous functions on failure.
+Init logs show adbd being stopped/restarted and the kernel receiving `adb`
+again. The transient target property values were not independently sampled
+during selection; their write path is established by source and service
+logs. There is no synchronized before/during/after property trace. Earlier
+and later snapshots have `sys.usb.config=sys.usb.state=persist.sys.usb.config=adb`.
+The final gadget reads `functions=adb`, `enable=1`, `state=CONFIGURED`.
+
+The installed `/init.usb.rc` and `/init.qcom.rc` were captured, rather than
+assuming the source matched the handset. With `sys.usb.configfs=0`, platform
+init supplies `none`, `adb` and accessory actions, but no MTP/PTP actions.
+`init.usb.configfs.rc` has MTP/PTP actions only for `sys.usb.configfs=1`.
+The device init had no MTP/PTP or mass-storage actions either. This missing
+legacy action explains the timeout at `sys.usb.state=none` and subsequent
+ADB fallback. No USB property permission rejection was found. SELinux is
+`Permissive`; the many `/dev/pmem` AVC reports are graphics-related and do
+not establish a USB configuration denial.
+
+Runtime `/proc/config.gz` reports `CONFIG_USB_G_ANDROID=y`; the non-Samsung
+MTP implementation is selected and FunctionFS is disabled. Kernel
+`drivers/usb/gadget/android.c:54,70–77` includes mass storage, ADB, MTP and
+accessory code; its function table includes MTP/PTP and mass storage. PTP
+uses `mtp_bind_config(c, true)` (lines 684–687), not a separate `f_ptp.c`.
+Runtime `f_mtp`, `f_ptp` and `f_mass_storage` directories and `/dev/mtp_usb`
+exist. The gadget's `functions` attribute lists enabled functions, not every
+supported function. `/dev/mtp_usb` is root:mtp 0660, label `mtp_device`,
+matching platform `ueventd.rc:83`.
+
+MediaProvider is installed. Its `MtpReceiver.java:46–65` starts MtpService
+when configured MTP/PTP is broadcast, and MtpService creates MtpServer.
+`frameworks/base/media/jni/android_mtp_MtpServer.cpp:62` opens `/dev/mtp_usb`.
+No active MtpService is listed in the final ADB-only state, which is consistent
+with the failed function switch; an end-to-end MTP session is still untested.
+Vold reports private, emulated and SD-card volumes mounted. The init service
+named `mtpd` is a VPN daemon, not this MediaProvider MTP server.
+
+The local device `ramdisk/init.kylessopen.rc` now adds `mtp`, `mtp,adb`,
+`ptp`, and `ptp,adb` actions for the legacy gadget. Product IDs are
+`18d1:4EE1/4EE2` and `18d1:4EE5/4EE6`; the ADB fallback/default is preserved.
+The source diff passes a batch dry run against the read-only server device
+file. This is a prepared source change, not a tested USB fix. It needs an
+approved boot-image build/install; no build, repack or flash was performed.
+The existing device copy rule installs it as `/init.qcom.rc`, imported by
+`/init.rc` on this `ro.hardware=qcom` handset. No system-only workaround ZIP
+was prepared: replacing a system file does not install these boot ramdisk
+property actions. The new actions acknowledge state like existing platform
+actions; future tests must check actual enumeration and transfer as well.
+
+Mass-storage triggers are also absent, but were not added: working export
+requires a validated LUN assignment and vold unmount/share flow, and internal
+storage is emulated. See `device/samsung/kylessopen/patches/USB_LEGACY_VALIDATION.md`
+for the proposal, scope and validation/rollback procedure. Because the new
+notification exposes a broken mode-selection path, accessory rollback is
+recommended to the user while waiting for a tested fix. Its rollback ZIP
+removes the feature XML and requires a user reboot; it cannot undo a future
+ramdisk change. The current retained rollback artifact is
+`/home/nothingnessn/kylessopen-artifacts/rollback-artifacts/kylessopen-usb-accessory-rollback.zip`;
+the earlier temporary directory no longer exists. No rollback was installed
+by the agent.
+
+### 120 valid launcher frames; no demonstrated USB performance gain
+
+The successful capture used 12 horizontal launcher swipe pairs (350 ms per
+swipe), with 1380000-kHz ceiling, ondemand and 0.5/0.5/0.5 animation scales.
+Screen ON and keyguard not showing were confirmed before and after. Recent
+framestats contain 120 valid rows, all Flags=0. With the same percentile
+index rule used for the earlier raw file, median/p90/p99 are
+**84.33/94.03/105.53 ms**, versus **84.21/95.04/106.26 ms**. Differences are
++0.12/−1.01/−0.73 ms. The same raw dump reports 984/1020 janky frames
+(96.47%) versus the older raw dump's 553/557 (99.28%); these aggregate
+counters cover more frames than the 120-row ring. Do not treat them as
+matched 120-frame jank ratios or confuse the older raw dump with its slightly
+later 560/564 summary.
+
+The current capture begins at uptime 8348.84 s (139.15 min); the older dump
+was at 1618.23 s (26.97 min). It is not the requested roughly-20-minute
+comparison, and no reboot was authorized to recreate that condition. The
+older interaction included QS cycles followed by horizontal launcher swipes;
+the current successful capture uses launcher swipes only, after an earlier
+launcher restart and idle interval. Earlier zero-frame attempts occurred
+with the screen asleep/keyguard showing and are invalid for performance.
+The successful capture temporarily set timeout from its then-current
+1800000 ms to 300000 ms and restored the observed 1800000 ms afterward.
+No animation, governor, I/O or USB setting changed. The close frame-time
+numbers do not demonstrate an improvement, and differing uptime, warmup and
+workload prevent attributing any difference to the USB feature ZIP.
+
+| Item | Before → after | Label | Evidence file | Rollback |
+| --- | --- | --- | --- | --- |
+| USB mode requests | ADB → MTP+ADB/PTP+ADB requested, time out at state none → ADB restored | **DOĞRULANDI** (failure) | `usb-mode-selection-logcat-1380.txt`; `usb-selection-relevant-excerpt.txt` | User accessory rollback ZIP and reboot recommended |
+| Installed init chain | no legacy MTP/PTP actions → missing actions confirmed on handset; four device actions prepared | **DOĞRULANDI** (gap); **TEST EDİLMEDİ** (fix) | `usb-installed-init-and-media.txt`; `device/samsung/kylessopen/ramdisk/init.kylessopen.rc` | No fix installed; future boot fix requires original boot-image rollback |
+| Final USB state | adb/adb default → adb/adb, functions adb, enable 1, CONFIGURED | **DOĞRULANDI** | `usb-mode-after-selection-state.txt` | No runtime USB write made by agent |
+| Intermittent chooser crash | user report → chooser closes normally in captured trial; no corresponding fatal stack | **TEST EDİLMEDİ** (cause) | `usb-selection-relevant-excerpt.txt`; `usb-settings-dropbox-crashes.txt`; `usb-native-crash-index.txt` | Accessory rollback recommended; graphics fix separately requires approval |
+| MTP prerequisites | kernel functions/node and mounted volumes → prerequisites present; no working MTP session | **GEÇİCİ DOĞRULANDI** (prerequisites); **TEST EDİLMEDİ** (transfer) | `usb-installed-init-and-media.txt`; `usb-mode-after-selection-state.txt` | No transfer attempted |
+| USB charging notifications | absent before ZIP → debugging-connected and USB-charging notifications reported by user | **GEÇİCİ DOĞRULANDI** | User observation; `usb-mode-after-selection-state.txt` (USB online, battery Full) | Accessory rollback ZIP removes XML |
+| Launcher frame timing | 84.21/95.04/106.26 → 84.33/94.03/105.53 ms, each 120 valid rows; conditions differ | **GEÇİCİ DOĞRULANDI** (measurement); **TEST EDİLMEDİ** (USB benefit) | `usb-postinstall-frame-comparison.json`; `usb-postinstall-launcher-framestats-1380-valid-attempt.txt`; `usb-postinstall-measurement-state.txt` | Temporary screen timeout restored to captured 1800000 ms |
+| Jank aggregate | 553/557 (99.28%) → 984/1020 (96.47%); differing workloads and frame counts | **GEÇİCİ DOĞRULANDI** (counters); **TEST EDİLMEDİ** (causal improvement) | Raw gfxinfo files referenced above | No tuning retained |
+| Debug toggle / revoke / RSA / cable | deferred → still deferred until mode switching and crash work is resolved and user reconfirms | **TEST EDİLMEDİ** | User-required test gate | No key or debug setting altered |
